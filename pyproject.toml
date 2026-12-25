@@ -1,12 +1,12 @@
 [project]
 name = "claudesessions"
-version = "0.1.5"
+version = "0.2.0"
 description = "Terminal browser for Claude Code sessions: preview, resume, pin, archive, rename, move and purge."
 requires-python = ">=3.13"
 dependencies = ["textual>=8"]
 
 [project.scripts]
-claudesessions = "claudesessions:main"
+claudesessions = "claudesessions.tui:main"
 
 [build-system]
 requires = ["uv_build>=0.14,<0.15"]

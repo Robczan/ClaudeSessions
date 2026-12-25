@@ -1,5 +1,5 @@
 """Allows ``python -m claudesessions``."""
 
-from claudesessions import main
+from claudesessions.tui import main
 
 main()
