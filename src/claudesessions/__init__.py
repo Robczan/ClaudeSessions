@@ -1932,6 +1932,35 @@ def restore_terminal_title(previous: str | None) -> None:
         sys.stdout.flush()
 
 
+# Opens a Terminal.app tab with Cmd+T and runs {script} in it, waiting up to 3 s for the tab;
+# falls back to a new window when the keystroke is refused (no Accessibility access).
+TERMINAL_APP_TAB_SCRIPT = """\
+tell application "Terminal"
+activate
+set targetWindow to front window
+set tabCount to count of tabs of targetWindow
+set opened to false
+try
+tell application "System Events" to tell process "Terminal"
+set frontmost to true
+keystroke "t" using command down
+end tell
+repeat 30 times
+if (count of tabs of targetWindow) > tabCount then
+set opened to true
+exit repeat
+end if
+delay 0.1
+end repeat
+end try
+if opened then
+do script {script} in selected tab of targetWindow
+else
+do script {script}
+end if
+end tell"""
+
+
 def open_in_terminal(cwd: str, command: str) -> None:
     """Runs a shell command, e.g. ``claude --resume <id>``, in ``cwd`` in a new tab.
 
@@ -1939,10 +1968,14 @@ def open_in_terminal(cwd: str, command: str) -> None:
     which is the one this manager runs in, since the user has just pressed a key there;
     ``wt`` opens a new window when none exists. Without ``wt`` a tab is impossible and a
     new console window is used. PowerShell runs with ``-NoExit``, so the tab stays open
-    after the command exits. macOS: a new tab in the current iTerm2 window when this
-    manager runs in iTerm2, otherwise a new Terminal.app window. The first launch asks
-    for permission to control the terminal app (System Settings > Privacy & Security >
-    Automation).
+    after the command exits.
+
+    macOS: a new tab in the current window of iTerm2 or Terminal.app, whichever this
+    manager runs in; from any other terminal, a new Terminal.app window. Terminal.app has
+    no scripting command for tabs, so Cmd+T is sent through System Events, which needs
+    Accessibility access for Terminal (System Settings > Privacy & Security >
+    Accessibility); without it a new window is opened instead. The first launch also asks
+    for permission to control the terminal app (Privacy & Security > Automation).
 
     Args:
         cwd: Existing directory to start in (not checked here).
@@ -1973,9 +2006,11 @@ def open_in_terminal(cwd: str, command: str) -> None:
                 "activate",
                 "end tell",
             ]
+        elif os.environ.get("TERM_PROGRAM") == "Apple_Terminal":
+            # The command goes to the new tab only once it exists: "do script" in the
+            # window's selected tab would otherwise type it into this manager.
+            lines = TERMINAL_APP_TAB_SCRIPT.replace("{script}", script).splitlines()
         else:
-            # Terminal.app cannot open a tab by script without Accessibility access
-            # (simulated Cmd+T), so a new window is used instead.
             lines = [f'tell application "Terminal" to do script {script}', 'tell application "Terminal" to activate']
         subprocess.Popen(["osascript", *(arg for line in lines for arg in ("-e", line))])
     else:
