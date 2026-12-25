@@ -1410,16 +1410,13 @@ class SessionsApp(App[Session | None]):
     def _launch(self, session: Session) -> None:
         """Opens the session in a new terminal tab; elsewhere falls back to resuming in place."""
         try:
-            warning = open_in_terminal(session.cwd or str(Path.home()), f"claude --resume {session.session_id}")
+            open_in_terminal(session.cwd or str(Path.home()), f"claude --resume {session.session_id}")
         except NotImplementedError:
             self.exit(session)
         except OSError as e:
             self.notify(f"Could not open a new tab: {e}", severity="error")
         else:
-            if warning:
-                self.notify(warning, severity="warning", timeout=15)
-            else:
-                self.notify(f"Opened in a new tab: {session.title}")
+            self.notify(f"Opened in a new tab: {session.title}")
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         modal = isinstance(self.screen, ModalScreen)
@@ -1668,14 +1665,12 @@ class SessionsApp(App[Session | None]):
             self.notify("The claude command was not found in PATH.", severity="error")
             return
         try:
-            warning = open_in_terminal(str(directory), "claude")
+            open_in_terminal(str(directory), "claude")
         except NotImplementedError:
             self.notify("Opening a new tab is not supported on this system.", severity="error")
         except OSError as e:
             self.notify(f"Could not open a new tab: {e}", severity="error")
         else:
-            if warning:
-                self.notify(warning, severity="warning", timeout=15)
             self.notify(f"Started a new session in: {directory}")
 
     def action_rescan(self) -> None:
@@ -1937,50 +1932,7 @@ def restore_terminal_title(previous: str | None) -> None:
         sys.stdout.flush()
 
 
-# Opens a Terminal.app tab with Cmd+T in the window holding {tty} (this manager's tab) and
-# runs {script} in it. Returns "tab", or "window:<reason>" after falling back to a new window.
-# The window is found by tty because "front window" can be a phantom without tabs (seen on
-# macOS 26). The command is sent only once the new tab exists: "do script" in the selected
-# tab would otherwise type it into this manager.
-TERMINAL_APP_TAB_SCRIPT = """\
-tell application "Terminal"
-activate
-set targetWindow to missing value
-repeat with w in windows
-try
-repeat with t in tabs of w
-if tty of t is {tty} then set targetWindow to contents of w
-end repeat
-end try
-end repeat
-if targetWindow is missing value then
-do script {script}
-return "window:this terminal's window was not found"
-end if
-set index of targetWindow to 1
-set tabCount to count of tabs of targetWindow
-try
-tell application "System Events" to tell process "Terminal"
-set frontmost to true
-keystroke "t" using command down
-end tell
-on error errorMessage
-do script {script}
-return "window:" & errorMessage
-end try
-repeat 30 times
-if (count of tabs of targetWindow) > tabCount then
-do script {script} in selected tab of targetWindow
-return "tab"
-end if
-delay 0.1
-end repeat
-do script {script}
-return "window:the new tab did not appear"
-end tell"""
-
-
-def open_in_terminal(cwd: str, command: str) -> str | None:
+def open_in_terminal(cwd: str, command: str) -> None:
     """Runs a shell command, e.g. ``claude --resume <id>``, in ``cwd`` in a new tab.
 
     Windows: a new tab in the most recently used Windows Terminal window (``wt -w 0``),
@@ -1989,19 +1941,18 @@ def open_in_terminal(cwd: str, command: str) -> str | None:
     new console window is used. PowerShell runs with ``-NoExit``, so the tab stays open
     after the command exits.
 
-    macOS: a new tab in the current window of iTerm2 or Terminal.app, whichever this
-    manager runs in; from any other terminal, a new Terminal.app window. Terminal.app has
-    no scripting command for tabs, so Cmd+T is sent through System Events, which needs
-    Accessibility access for Terminal (System Settings > Privacy & Security >
-    Accessibility); without it a new window is opened instead. The first launch also asks
-    for permission to control the terminal app (Privacy & Security > Automation).
+    macOS: a new tab in the current iTerm2 window when this manager runs in iTerm2,
+    otherwise a new Terminal.app window. Terminal.app has no scripting command for tabs
+    and recent macOS no longer lets Terminal be granted the Accessibility access needed to
+    send Cmd+T, so a tab there comes from the window tabbing preference instead:
+    ``defaults write com.apple.Terminal AppleWindowTabbingMode -string always`` (read at
+    Terminal's launch) makes the new window join the current one as a tab. The first
+    launch asks for permission to control the terminal app (System Settings > Privacy &
+    Security > Automation).
 
     Args:
         cwd: Existing directory to start in (not checked here).
         command: Command line for the shell; must come from this program, not from input.
-
-    Returns:
-        A warning to show when a tab could not be opened and a new window was used.
 
     Raises:
         NotImplementedError: On other platforms.
@@ -2028,40 +1979,12 @@ def open_in_terminal(cwd: str, command: str) -> str | None:
                 "activate",
                 "end tell",
             ]
-        elif os.environ.get("TERM_PROGRAM") == "Apple_Terminal" and (tty := _own_tty()):
-            applescript = TERMINAL_APP_TAB_SCRIPT.replace("{tty}", json.dumps(tty)).replace("{script}", script)
-            # Run synchronously (well under a second normally) to learn whether a tab was opened.
-            try:
-                result = subprocess.run(
-                    ["osascript", "-e", applescript], capture_output=True, text=True, timeout=15, check=False
-                )
-            except subprocess.TimeoutExpired as e:
-                raise OSError("osascript did not respond") from e
-            if result.returncode:
-                raise OSError(result.stderr.strip() or f"osascript exited with code {result.returncode}")
-            outcome = result.stdout.strip()
-            if outcome.startswith("window:"):
-                return (
-                    f"Opened in a new window ({outcome.removeprefix('window:')}). For tabs, allow Terminal in "
-                    "System Settings > Privacy & Security > Accessibility."
-                )
-            return None
         else:
+            # Becomes a tab only with the AppleWindowTabbingMode preference (see above).
             lines = [f'tell application "Terminal" to do script {script}', 'tell application "Terminal" to activate']
         subprocess.Popen(["osascript", *(arg for line in lines for arg in ("-e", line))])
     else:
         raise NotImplementedError(sys.platform)
-    return None
-
-
-def _own_tty() -> str | None:
-    """Returns the tty this program runs in (e.g. ``/dev/ttys001``), or None."""
-    for stream in (sys.__stdin__, sys.__stdout__):
-        try:
-            return os.ttyname(stream.fileno())  # type: ignore[union-attr]
-        except (OSError, AttributeError, ValueError):
-            continue
-    return None
 
 
 def resume_in_claude(session: Session) -> None:
