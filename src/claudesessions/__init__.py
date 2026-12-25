@@ -1144,7 +1144,9 @@ class ActionMenu(ModalScreen[str | None]):
     BINDINGS = [Binding("escape", "close", "Close")]
     DEFAULT_CSS = """
     ActionMenu { background: transparent; }
-    ActionMenu OptionList { border: round $accent; background: $surface; padding: 0; }
+    ActionMenu OptionList { background: $surface; padding: 0; }
+    /* Listed with :focus too: OptionList's own focus rule (a "tall" border) would win otherwise. */
+    ActionMenu OptionList, ActionMenu OptionList:focus { border: round $accent; }
     """
 
     def __init__(self, items: list[tuple[str, str, str] | None], x: int | None, y: int | None) -> None:
@@ -1251,7 +1253,11 @@ class SessionsApp(App[Session | None]):
     #sessions > .option-list--separator { color: $foreground 30%; }
     #preview-pane { width: 1fr; border: round $secondary; padding: 0 1; }
     TextPrompt, Confirm { align: center middle; }
-    .dialog { width: 90; max-width: 95%; height: auto; padding: 1 2; border: thick $accent; background: $surface; }
+    /* Only box-drawing borders (round): macOS Terminal.app draws the block glyphs of the
+       "tall" and "thick" styles (▊ ▎ █) from the font, leaving gaps between rows. */
+    .dialog { width: 90; max-width: 95%; height: auto; padding: 1 2; border: round $accent; background: $surface; }
+    Input { border: round $border-blurred; }
+    Input:focus { border: round $border; }
     .dialog-title { text-style: bold; margin-bottom: 1; }
     .hint { color: $text-muted; margin-top: 1; }
     """
