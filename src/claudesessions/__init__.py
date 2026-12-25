@@ -78,7 +78,9 @@ else:
 DESKTOP_RECORD_GLOBS = ("claude-code-sessions/**/local_*.json", "*/claude-code-sessions/**/local_*.json")
 # Every deletion first copies the session here (override with CLAUDE_SESSION_BACKUP_DIR).
 # It must stay outside the folders `purge_session` cleans, or the copy would be deleted too.
-BACKUP_DIR = Path(os.environ.get("CLAUDE_SESSION_BACKUP_DIR") or Path.home() / "ClaudeSessionBackups").expanduser()
+# On macOS the default sits in ~/ClaudeSessions, the folder that holds the session workspaces.
+DEFAULT_BACKUP_DIR = Path.home() / ("ClaudeSessionBackups" if IS_WINDOWS else "ClaudeSessions/ClaudeSessionBackups")
+BACKUP_DIR = Path(os.environ.get("CLAUDE_SESSION_BACKUP_DIR") or DEFAULT_BACKUP_DIR).expanduser()
 
 # Kept in the user's config dir, not next to the code: an installed tool lives in a
 # managed environment that is replaced on every upgrade. CLAUDESESSIONS_CONFIG_DIR overrides it.
