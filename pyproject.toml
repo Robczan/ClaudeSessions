@@ -3,6 +3,8 @@ name = "claudesessions"
 version = "0.3.0"
 description = "Terminal browser for Claude Code sessions: preview, resume, pin, archive, rename, move and purge."
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.13"
 dependencies = ["textual>=8"]
 

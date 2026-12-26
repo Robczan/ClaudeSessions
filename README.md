@@ -37,7 +37,7 @@ automatically if needed.
 
 ```sh
 brew install uv            # or: curl -LsSf https://astral.sh/uv/install.sh | sh
-uv tool install git+ssh://git@github.com/Robczan/ClaudeSessions.git
+uv tool install git+https://github.com/Robczan/ClaudeSessions.git
 uv tool update-shell       # only if ~/.local/bin is not on PATH yet
 ```
 
@@ -51,16 +51,11 @@ uv tool install git+https://github.com/Robczan/ClaudeSessions.git
 uv tool update-shell       # then reopen the terminal
 ```
 
-The repository is private. The first install over HTTPS opens a GitHub sign-in window
-(Git Credential Manager), and the credentials are remembered. To use SSH instead, install
-from `git+ssh://git@github.com/Robczan/ClaudeSessions.git`; this needs an SSH key added to
-your GitHub account.
-
 ### Updating and removing
 
 ```sh
 uv tool upgrade claudesessions                 # latest commit on main
-uv tool install --reinstall git+ssh://git@github.com/Robczan/ClaudeSessions.git@v0.2.0   # a specific version
+uv tool install --reinstall git+https://github.com/Robczan/ClaudeSessions.git@v0.3.0   # a specific version
 uv tool uninstall claudesessions
 ```
 
@@ -177,7 +172,7 @@ synchronized with the Claude desktop app.
 ## Development
 
 ```sh
-git clone git@github.com:Robczan/ClaudeSessions.git
+git clone https://github.com/Robczan/ClaudeSessions.git
 cd ClaudeSessions
 uv run claudesessions                 # run from the working tree
 uv tool install --editable .          # make the installed command use the working tree
@@ -206,3 +201,7 @@ uv version --bump patch               # or minor / major
 git commit -am "..." && git tag v$(uv version --short)
 git push origin main --tags
 ```
+
+## License
+
+[MIT](LICENSE)
