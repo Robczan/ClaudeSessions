@@ -1,4 +1,4 @@
-"""User settings of this tool (``SETTINGS_FILE``): pins, archive and the new-session directory."""
+"""User settings of this tool (``SETTINGS_FILE``): pinned and archived sessions."""
 
 import json
 import os
@@ -6,9 +6,9 @@ import os
 from claudesessions.fsutil import atomic_write
 from claudesessions.paths import SETTINGS_FILE
 
-# Written for every key missing from the file at startup. An empty "default_session_dir"
-# means "not configured": the new-session command then refuses to start.
-DEFAULT_SETTINGS: dict[str, object] = {"pinned": [], "archived": [], "default_session_dir": ""}
+# Written for every key missing from the file at startup. Unknown keys (e.g. the former
+# "default_session_dir") are kept as they are and ignored.
+DEFAULT_SETTINGS: dict[str, object] = {"pinned": [], "archived": []}
 
 
 def load_settings() -> dict:

@@ -12,7 +12,7 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from claudesessions.paths import MAX_PROJECT_DIR_LEN, PROJECTS_DIR, SETTINGS_FILE, project_dir_name
+from claudesessions.paths import MAX_PROJECT_DIR_LEN, PROJECTS_DIR, SESSIONS_HOME, SETTINGS_FILE, project_dir_name
 from claudesessions.sessions import Session
 from claudesessions.settings import DEFAULT_SETTINGS, load_settings, update_settings
 
@@ -240,23 +240,11 @@ class Catalog:
         return []
 
 
-def default_session_dir() -> Path:
-    """Returns the ``default_session_dir`` setting as an existing absolute directory.
-
-    The file is read on every call, so the setting can change while the UI runs.
+def new_session_dir() -> Path:
+    """Returns ``SESSIONS_HOME``, where new sessions start, creating it when missing.
 
     Raises:
-        ValueError: If the setting is missing, empty, not text or not a directory, or the
-            settings file is corrupt.
-        OSError: If the settings file cannot be read.
+        OSError: If the directory cannot be created, e.g. a file has that name.
     """
-    raw = load_settings().get("default_session_dir")
-    if not isinstance(raw, str) or not raw.strip():
-        raise ValueError(
-            f'the "default_session_dir" key is empty, not text, or missing. Set a directory in it in {SETTINGS_FILE}.'
-        )
-    # Absolute, so a terminal resolves it the same way regardless of its own cwd.
-    directory = Path(os.path.abspath(os.path.expanduser(raw.strip().strip('"'))))
-    if not directory.is_dir():
-        raise ValueError(f'the directory from the "default_session_dir" key does not exist: {directory}')
-    return directory
+    SESSIONS_HOME.mkdir(parents=True, exist_ok=True)
+    return SESSIONS_HOME

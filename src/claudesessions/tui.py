@@ -5,8 +5,8 @@ in a split view: the session list on the left, the selected transcript on the ri
 Sessions renamed by the user are shown in white, unnamed ones in dark grey. Pinned
 sessions are marked with ★ and listed first. Archived sessions are shown as a single grey
 entry (one-line title and date) at the very bottom; archiving removes the pin. Settings
-live in ``SETTINGS_FILE`` (created at startup when missing, missing keys are added): ``pinned`` and ``archived`` are lists of session ids and
-``default_session_dir`` the directory where new sessions start. Pins and archives are not
+live in ``SETTINGS_FILE`` (created at startup when missing, missing keys are added):
+``pinned`` and ``archived`` are lists of session ids. Pins and archives are not
 synchronized with the Claude desktop app.
 
 Actions are offered by a right-click menu on a session (m, or Shift+F10, opens it from the
@@ -15,7 +15,7 @@ menu shows next to it.
 
 Keys: Up/Down navigate, Enter (or a double click) resumes the session in Claude Code in
 a new terminal tab (see ``open_in_terminal``), n starts a new session in
-``default_session_dir``, p (or f) pins or unpins, a archives or unarchives,
+``~/ClaudeSessions`` (created when missing), p (or f) pins or unpins, a archives or unarchives,
 r renames, c changes the session's working directory, C (Shift+C) changes it completely,
 rewriting every directory field after a backup (see ``move_session``), Delete, Backspace
 (the Mac "delete" key) or x permanently removes the session together with every local
@@ -50,7 +50,7 @@ try:
 except ImportError:
     sys.exit("The textual package is missing. Reinstall the tool with: uv tool install --reinstall claudesessions")
 
-from claudesessions.catalog import ArchivedSessionError, Catalog, default_session_dir
+from claudesessions.catalog import ArchivedSessionError, Catalog, new_session_dir
 from claudesessions.operations import change_directory, rename_session
 from claudesessions.paths import BACKUP_DIR, IS_WINDOWS, PROJECTS_DIR
 from claudesessions.purge import delete_session, desktop_scratch_dir
@@ -671,14 +671,14 @@ class SessionsApp(App[Session | None]):
         self._rebuild_list(str(session.path))
 
     def action_new_session(self) -> None:
-        """Starts a new Claude Code session in the ``default_session_dir`` setting."""
-        try:
-            directory = default_session_dir()
-        except (OSError, ValueError) as e:
-            self.notify(f"New session not started: {e}", severity="error", timeout=20)
-            return
+        """Starts a new Claude Code session in ``SESSIONS_HOME``, creating it when missing."""
         if shutil.which("claude") is None:
             self.notify("The claude command was not found in PATH.", severity="error")
+            return
+        try:
+            directory = new_session_dir()
+        except OSError as e:
+            self.notify(f"New session not started: could not create the directory: {e}", severity="error", timeout=20)
             return
         try:
             open_in_terminal(str(directory), "claude")

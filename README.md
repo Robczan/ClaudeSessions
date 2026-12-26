@@ -25,7 +25,8 @@ Runs on macOS and Windows.
   see [Changing the working directory](#changing-the-working-directory).
 - **Delete**: removes the session and every local trace of it. Before anything is deleted,
   a backup is made.
-- **New session**: starts `claude` in a configurable default directory.
+- **New session**: starts `claude` in `~/ClaudeSessions`, creating the directory if it
+  does not exist.
 
 ## Installation
 
@@ -79,7 +80,7 @@ Actions are available from the right-click menu on a session, or with the keyboa
 | `↑` / `↓` | Navigate |
 | `Enter`, double click | Open the session in Claude Code (new tab) |
 | `m`, `Shift+F10`, right click | Action menu |
-| `n` | New session in `default_session_dir` |
+| `n` | New session in `~/ClaudeSessions` (created if missing) |
 | `p` or `f` | Pin / unpin |
 | `a` | Archive / unarchive (archiving removes the pin) |
 | `r` | Rename |
@@ -131,20 +132,18 @@ The settings file is created on first start.
 ```json
 {
   "pinned": [],
-  "archived": [],
-  "default_session_dir": "~/ClaudeSessions"
+  "archived": []
 }
 ```
 
-- `pinned`, `archived`: lists of session ids, managed by the app. They are not synchronized
-  with the Claude desktop app.
-- `default_session_dir`: the directory where `n` starts a new session. While it is empty,
-  `n` does nothing.
+`pinned` and `archived` are lists of session ids, managed by the app. They are not
+synchronized with the Claude desktop app.
 
 ### Data locations
 
 | What | macOS | Windows |
 |---|---|---|
+| New sessions | `~/ClaudeSessions` | `%USERPROFILE%\ClaudeSessions` |
 | Backups | `~/ClaudeSessions/ClaudeSessionBackups` | `%USERPROFILE%\ClaudeSessionBackups` |
 | Claude Code data | `~/.claude` | `%USERPROFILE%\.claude` |
 | Desktop app data | `~/Library/Application Support/Claude` | `%LOCALAPPDATA%\Claude-Data` |
