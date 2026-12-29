@@ -19,7 +19,8 @@ a new terminal tab (see ``open_in_terminal``), n starts a new session in
 r renames, c changes the session's working directory, C (Shift+C) changes it completely,
 rewriting every directory field after a backup (see ``move_session``), Delete, Backspace
 (the Mac "delete" key) or x permanently removes the session together with every local
-trace of it (see ``purge_session``), F5 rescans, Tab switches focus between the list and
+trace of it (see ``purge_session``), u removes unneeded project folders (see
+``cleanup``), F5 rescans, Tab switches focus between the list and
 the preview, q quits.
 
 Runs on macOS and Windows. Installed as a uv tool, it provides the ``claudesessions``
@@ -27,7 +28,8 @@ command (see ``main``).
 
 This module is the Textual front end only; the logic lives in UI-independent modules:
 ``sessions`` (reading), ``catalog`` (state and rules), ``operations`` (rename, move),
-``purge`` (backup, delete) and ``terminal`` (opening Claude Code).
+``purge`` (backup, delete), ``cleanup`` (unneeded project folders) and ``terminal``
+(opening Claude Code).
 """
 
 import shutil
@@ -51,6 +53,7 @@ except ImportError:
     sys.exit("The textual package is missing. Reinstall the tool with: uv tool install --reinstall claudesessions")
 
 from claudesessions.catalog import ArchivedSessionError, Catalog, new_session_dir
+from claudesessions.cleanup import CleanupCandidate, clean_up, find_cleanup_candidates
 from claudesessions.operations import change_directory, rename_session
 from claudesessions.paths import BACKUP_DIR, IS_WINDOWS, PROJECTS_DIR
 from claudesessions.purge import delete_session, desktop_scratch_dir, orphaned_memory
@@ -70,6 +73,8 @@ APP_TITLE = "Claude Code Sessions"
 LIST_MIN_WIDTH = 30
 TIME_FMT = "%Y-%m-%d %H:%M"
 PREVIEW_MAX_CHARS = 4000
+# Folders listed by name in the clean-up confirmation; the rest are only counted.
+CLEANUP_MAX_LISTED = 15
 
 
 def format_size(size: int) -> str:
@@ -283,6 +288,7 @@ MENU_ITEMS: list[tuple[str, str, str] | None] = [
     ("delete", "Delete", "Del" if IS_WINDOWS else "⌫"),
     None,
     ("new_session", "New session", "n"),
+    ("cleanup", "Clean up projects", "u"),
     ("rescan", "Refresh", "F5"),
     ("quit", "Quit", "q"),
 ]
@@ -426,13 +432,14 @@ class SessionsApp(App[Session | None]):
         Binding("delete", "delete", "Delete"),
         Binding("backspace", "delete", "Delete"),  # the Mac "delete" key
         Binding("x", "delete", "Delete"),
+        Binding("u", "cleanup", "Clean up projects"),
         Binding("f5", "rescan", "Refresh"),
         Binding("q", "quit", "Quit"),
     ]
     # Actions that must not fire underneath an open dialog.
     MAIN_ACTIONS = {
         "open_session", "new_session", "toggle_pin", "toggle_archive", "rename", "change_dir",
-        "change_dir_full", "delete", "rescan", "quit",
+        "change_dir_full", "delete", "cleanup", "rescan", "quit",
     }
 
     def __init__(self, select_key: str | None = None) -> None:
@@ -688,6 +695,54 @@ class SessionsApp(App[Session | None]):
             self.notify(f"Could not open a new tab: {e}", severity="error")
         else:
             self.notify(f"Started a new session in: {directory}")
+
+    def action_cleanup(self) -> None:
+        """Looks for unneeded project folders and offers to remove them (see ``cleanup``)."""
+        self.notify("Looking for unneeded project folders…")
+        self.cleanup_scan_worker()
+
+    @work(thread=True, exclusive=True, group="cleanup")
+    def cleanup_scan_worker(self) -> None:
+        candidates = find_cleanup_candidates()
+        self.call_from_thread(self._confirm_cleanup, candidates)
+
+    def _confirm_cleanup(self, candidates: list[CleanupCandidate]) -> None:
+        if not candidates:
+            self.notify(f"Nothing to clean up in {PROJECTS_DIR}.")
+            return
+        message = Text()
+        message.append(f"Remove {len(candidates)} unneeded project folder(s)?\n\n", style="bold")
+        message.append(f"From {PROJECTS_DIR}:\n", style="dim")
+        shown = CLEANUP_MAX_LISTED
+        for candidate in candidates[:shown]:
+            message.append(f"  {candidate.folder.name}", style=NAMED_STYLE)
+            message.append(f"  – {candidate.reason}\n", style="dim")
+        if len(candidates) > shown:
+            message.append(f"  … and {len(candidates) - shown} more\n", style="dim")
+        message.append(
+            "\nNone of them holds a session. Folders whose directory still exists keep their "
+            "project memory and are not listed.\n",
+            style="dim",
+        )
+        message.append(f"\nA backup will be made first, in:\n{BACKUP_DIR}\n", style="green")
+        self.push_screen(Confirm(message), lambda ok: self.cleanup_worker(candidates) if ok else None)
+
+    @work(thread=True, exclusive=True, group="cleanup")
+    def cleanup_worker(self, candidates: list[CleanupCandidate]) -> None:
+        try:
+            backup, removed, errors = clean_up(candidates)
+        except (OSError, ValueError) as e:
+            self.call_from_thread(
+                self.notify, f"Clean-up aborted – the backup could not be made, nothing was removed: {e}",
+                severity="error", timeout=20,
+            )
+            return
+        text = f"Removed {len(removed)} project folder(s)." + (f" Backup: {backup}" if backup else "")
+        self.call_from_thread(self.notify, text, timeout=15)
+        if errors:
+            self.call_from_thread(
+                self.notify, "Could not remove:\n" + "\n".join(errors[:5]), severity="error", timeout=20
+            )
 
     def action_rescan(self) -> None:
         self.query_one("#preview", Static).update("Loading sessions…")

@@ -8,6 +8,7 @@ The package is split into a UI-independent core and a front end:
 * ``catalog`` – known sessions with pins and archive, display order and checks,
 * ``operations`` – renaming and moving sessions,
 * ``purge`` – backups and permanent deletion,
+* ``cleanup`` – removing unneeded project folders,
 * ``terminal`` – opening Claude Code in a terminal,
 * ``tui`` – the Textual front end and the ``claudesessions`` command.
 

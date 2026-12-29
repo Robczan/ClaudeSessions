@@ -124,6 +124,18 @@ def orphaned_memory(session: Session) -> Path | None:
     return memory
 
 
+def check_backup_location() -> None:
+    """Fails if ``BACKUP_DIR`` lies inside a folder that deletions clean up.
+
+    Raises:
+        ValueError: If a backup there could be deleted together with what it protects.
+    """
+    backup_root = BACKUP_DIR.resolve()
+    for cleaned in (CLAUDE_DIR, DESKTOP_DATA_DIR, CLI_CACHE_DIR, TEMP_CLAUDE_DIR):
+        if backup_root.is_relative_to(cleaned.resolve()):
+            raise ValueError(f"the backup directory {BACKUP_DIR} is inside {cleaned}, which gets cleaned up")
+
+
 def backup_session(
     session: Session, pinned: bool = False, reason: str = "delete", include_memory: bool = False
 ) -> Path:
@@ -151,10 +163,7 @@ def backup_session(
         OSError: If copying fails; the partial copy is removed and nothing is deleted.
     """
     sid = session.session_id
-    backup_root = BACKUP_DIR.resolve()
-    for cleaned in (CLAUDE_DIR, DESKTOP_DATA_DIR, CLI_CACHE_DIR, TEMP_CLAUDE_DIR):
-        if backup_root.is_relative_to(cleaned.resolve()):
-            raise ValueError(f"the backup directory {BACKUP_DIR} is inside {cleaned}, which gets cleaned up")
+    check_backup_location()
 
     dest = BACKUP_DIR / f"{datetime.now():%Y%m%d-%H%M%S}_{sid}_{reason}"
     dest.mkdir(parents=True)

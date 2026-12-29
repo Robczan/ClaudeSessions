@@ -25,6 +25,8 @@ Runs on macOS and Windows.
   see [Changing the working directory](#changing-the-working-directory).
 - **Delete**: removes the session and every local trace of it. Before anything is deleted,
   a backup is made.
+- **Clean up**: removes project folders under `~/.claude/projects` that no longer serve
+  anything; see [Cleaning up project folders](#cleaning-up-project-folders).
 - **New session**: starts `claude` in `~/ClaudeSessions`, creating the directory if it
   does not exist.
 
@@ -76,6 +78,7 @@ Actions are available from the right-click menu on a session, or with the keyboa
 | `Enter`, double click | Open the session in Claude Code (new tab) |
 | `m`, `Shift+F10`, right click | Action menu |
 | `n` | New session in `~/ClaudeSessions` (created if missing) |
+| `u` | Clean up project folders (asks first) |
 | `p` or `f` | Pin / unpin |
 | `a` | Archive / unarchive (archiving removes the pin) |
 | `r` | Rename |
@@ -98,6 +101,23 @@ Actions are available from the right-click menu on a session, or with the keyboa
   current directory to clean up leftover old paths without moving anything.
 
 Neither mode touches the text of messages or tool results.
+
+### Cleaning up project folders
+
+`u` lists the folders under `~/.claude/projects` that no longer hold a session and
+nothing else worth keeping. After you confirm, it backs them up and removes them. A
+folder is listed when it holds none of the following:
+
+- a session transcript,
+- a project memory (`memory/`) whose directory still exists. If the directory is gone,
+  Claude Code never reads that memory again, so it does not count,
+- anything else the tool does not recognize, so files that newer Claude Code versions
+  may add are never deleted.
+
+Files the OS adds to folders (`.DS_Store`, `Thumbs.db`, `desktop.ini`) and leftover
+folders of deleted sessions are ignored when checking this. Folders changed in the last
+two minutes are skipped, because a session may be starting there. The backup goes to
+`<backup dir>/<timestamp>_cleanup/projects/`.
 
 ### What deletion removes
 
@@ -192,6 +212,7 @@ The code is split into a core that does not depend on any UI, and a Textual fron
 | `catalog.py` | Known sessions with pins and archive, display order, pre-action checks |
 | `operations.py` | Renaming and moving sessions |
 | `purge.py` | Backups and permanent deletion |
+| `cleanup.py` | Finding and removing unneeded project folders |
 | `terminal.py` | Opening Claude Code in a terminal, terminal title |
 | `fsutil.py` | Atomic writes and forced removal |
 | `tui.py` | The Textual UI and the `claudesessions` entry point |
