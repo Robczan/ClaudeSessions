@@ -15,9 +15,9 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from claudesessions.fsutil import force_remove
+from claudesessions.fsutil import OS_JUNK_FILES, force_remove
 from claudesessions.paths import BACKUP_DIR, IS_WINDOWS, MAX_PROJECT_DIR_LEN, PROJECTS_DIR, project_dir_name
-from claudesessions.purge import OS_JUNK_FILES, check_backup_location
+from claudesessions.purge import check_backup_location
 from claudesessions.sessions import ACTIVE_WINDOW_S
 
 SESSION_DIR_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")

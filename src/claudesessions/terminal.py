@@ -11,6 +11,7 @@ import sys
 from claudesessions.paths import IS_WINDOWS
 from claudesessions.sessions import Session
 
+
 def set_terminal_title(title: str, save: bool = True) -> str | None:
     """Sets the title of the terminal window or tab this program runs in.
 
@@ -44,6 +45,7 @@ def set_terminal_title(title: str, save: bool = True) -> str | None:
         sys.stdout.flush()
     return None
 
+
 def restore_terminal_title(previous: str | None) -> None:
     """Undoes ``set_terminal_title``, given the value it returned."""
     if IS_WINDOWS:
@@ -54,6 +56,7 @@ def restore_terminal_title(previous: str | None) -> None:
     elif sys.stdout.isatty():
         sys.stdout.write("\x1b[23;0t")  # pops the title saved by set_terminal_title
         sys.stdout.flush()
+
 
 def open_in_terminal(cwd: str, command: str) -> None:
     """Runs a shell command, e.g. ``claude --resume <id>``, in ``cwd`` in a new tab.
@@ -108,6 +111,7 @@ def open_in_terminal(cwd: str, command: str) -> None:
         subprocess.Popen(["osascript", *(arg for line in lines for arg in ("-e", line))])
     else:
         raise NotImplementedError(sys.platform)
+
 
 def resume_in_claude(session: Session) -> None:
     """Runs ``claude --resume <id>`` in the session's working directory and waits for it.

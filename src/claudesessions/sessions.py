@@ -38,6 +38,7 @@ class DesktopRecord:
     forked_from: str | None  # desktop_id of the chat a side chat was forked from
     side: bool  # a "Side chat" forked from another chat
 
+
 @dataclass
 class Session:
     """Metadata of one session transcript, gathered by a single pass over the file."""
@@ -87,6 +88,7 @@ def loads_record(raw: bytes) -> dict | None:
         return None
     return obj if isinstance(obj, dict) else None
 
+
 def _prompt_text(content: object) -> str | None:
     """Extracts a human-typed prompt from a user message content, or None.
 
@@ -106,6 +108,7 @@ def _prompt_text(content: object) -> str | None:
     if not text or text.startswith("<"):
         return None
     return " ".join(text.split())[:200]
+
 
 def _last_message_time(path: Path) -> float | None:
     """Returns the timestamp of the last main-thread user or assistant record.
@@ -138,6 +141,7 @@ def _last_message_time(path: Path) -> float | None:
             if not start:
                 return None
             chunk *= 4
+
 
 def scan_session(path: Path) -> Session:
     """Reads a transcript and collects its titles, first prompt and working directory.
@@ -191,9 +195,11 @@ def scan_session(path: Path) -> Session:
         size=info.st_size,
     )
 
+
 def desktop_record_paths() -> set[Path]:
     """Returns the desktop app's session record files (``local_*.json``)."""
     return {path for pattern in DESKTOP_RECORD_GLOBS for path in DESKTOP_DATA_DIR.glob(pattern)}
+
 
 def load_desktop_records() -> dict[str, DesktopRecord]:
     """Maps CLI session ids to the desktop app's session records.
@@ -219,6 +225,7 @@ def load_desktop_records() -> dict[str, DesktopRecord]:
         )
     return records
 
+
 def scan_all() -> list[Session]:
     """Scans all top-level session transcripts; files that vanish mid-scan are skipped."""
     desktop = load_desktop_records()
@@ -235,6 +242,7 @@ def scan_all() -> list[Session]:
             session.parent_id = cli_id_by_desktop_id.get(record.forked_from)
         sessions.append(session)
     return sessions
+
 
 def load_transcript(
     path: Path, is_cancelled: Callable[[], bool]
@@ -285,6 +293,7 @@ def load_transcript(
                     entries.append(("tool", ts, str(block.get("name", "?"))))
                     total += 1
     return list(entries), total
+
 
 def session_files(session: Session) -> list[Path]:
     """Returns the transcript plus its siblings sharing the session id.

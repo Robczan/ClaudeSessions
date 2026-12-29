@@ -6,6 +6,7 @@ import stat
 from collections.abc import Callable
 from pathlib import Path
 
+
 def atomic_write(path: Path, data: bytes) -> None:
     """Replaces a file's content via a temporary file so a crash never leaves it truncated."""
     tmp = path.with_name(path.name + ".tmp")
@@ -32,3 +33,28 @@ def force_remove(path: Path) -> None:
     except PermissionError:
         os.chmod(path, stat.S_IWRITE)
         path.unlink()
+
+
+# Files the OS file managers drop into folders on their own; they do not keep a folder alive.
+OS_JUNK_FILES = {".DS_Store", "Thumbs.db", "desktop.ini"}
+
+
+def remove_if_empty(folder: Path) -> bool:
+    """Removes a folder that holds nothing but ``OS_JUNK_FILES``.
+
+    Anything else, e.g. Claude Code's per-project ``memory/`` or another session, keeps
+    the folder in place.
+
+    Returns:
+        Whether the folder was removed.
+
+    Raises:
+        OSError: If the folder cannot be listed or removed.
+    """
+    entries = list(folder.iterdir())
+    if any(entry.name not in OS_JUNK_FILES or not entry.is_file() for entry in entries):
+        return False
+    for entry in entries:
+        entry.unlink()
+    folder.rmdir()
+    return True

@@ -102,6 +102,20 @@ Actions are available from the right-click menu on a session, or with the keyboa
 
 Neither mode touches the text of messages or tool results.
 
+Both modes also:
+
+- **carry the project memory** (`memory/`) over to the new project folder. It is moved
+  when no other session stays in the old folder, and copied when other sessions there
+  still use it. If the new folder already has a memory, the two are merged: missing files
+  are added and missing `MEMORY.md` lines appended. A file that exists in both with
+  different content keeps the target's version, and the incoming one is saved next to it
+  as `<name>-merged.md`.
+- **remove the old project folder** when nothing is left in it.
+- **re-point the session's prompt history** (`history.jsonl`, the Up-arrow history) at
+  the new directory.
+
+The complete mode's backup includes both project memories.
+
 ### Cleaning up project folders
 
 `u` lists the folders under `~/.claude/projects` that no longer hold a session and

@@ -6,8 +6,8 @@ import re
 import shutil
 from pathlib import Path
 
-from claudesessions.fsutil import atomic_write
-from claudesessions.paths import IS_WINDOWS
+from claudesessions.fsutil import atomic_write, force_remove, remove_if_empty
+from claudesessions.paths import CLAUDE_DIR, IS_WINDOWS
 from claudesessions.purge import backup_session
 from claudesessions.sessions import DesktopRecord, Session, loads_record, session_files
 
@@ -40,6 +40,7 @@ def append_title_records(session: Session, title: str) -> None:
     with session.path.open("ab") as f:
         f.write((b"\n" if needs_newline else b"") + payload)
 
+
 def set_desktop_title(record: DesktopRecord, title: str) -> None:
     """Renames a desktop session in the app's own record and marks the title as user-set.
 
@@ -61,6 +62,7 @@ def _posix_style(path: str) -> str:
     if len(path) >= 2 and path[1] == ":":
         path = "/" + path[0].lower() + path[2:]
     return path.replace("\\", "/")
+
 
 def _set_directory_fields(obj: dict, new_cwd: str) -> bool:
     """Points every directory field of a transcript record at ``new_cwd``.
@@ -97,6 +99,7 @@ def _set_directory_fields(obj: dict, new_cwd: str) -> bool:
                     changed = True
     return changed
 
+
 def _rewrite_transcript(src: Path, dest: Path, new_cwd: str, old_cwd: str | None) -> None:
     """Copies a transcript line by line to ``dest``, rewriting its directory fields.
 
@@ -127,6 +130,7 @@ def _rewrite_transcript(src: Path, dest: Path, new_cwd: str, old_cwd: str | None
                         out.write(json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n")
                         continue
             out.write(raw)
+
 
 def move_session(session: Session, new_cwd: str, target_dir: Path, complete: bool = False) -> Path:
     """Points a session at a new working directory.
@@ -188,6 +192,7 @@ def move_session(session: Session, new_cwd: str, target_dir: Path, complete: boo
             shutil.move(p, target_dir / p.name)
     return dest
 
+
 def set_desktop_directory(record: DesktopRecord, new_cwd: str) -> None:
     """Points the desktop app's record of a session at ``new_cwd``.
 
@@ -223,13 +228,123 @@ def rename_session(session: Session, title: str) -> None:
     session.custom_title = title
 
 
+def memory_plan(session: Session, target_dir: Path) -> str | None:
+    """Describes what moving ``session`` to ``target_dir`` does with its project memory.
+
+    Project memory (``memory/`` in a project folder) belongs to the directory, not to one
+    session: it is moved along when no other session stays in the old project folder,
+    copied otherwise, and merged when the target already has a memory of its own.
+
+    Returns:
+        A short description for the user, or None when no memory is involved.
+    """
+    old_folder = session.path.parent
+    memory = old_folder / "memory"
+    if target_dir == old_folder or not memory.is_dir() or not any(memory.iterdir()):
+        return None
+    target_memory = target_dir / "memory"
+    if target_memory.is_dir() and any(target_memory.iterdir()):
+        return "merged into the project memory of the new directory"
+    return "copied (other sessions still use it)" if _other_sessions(session) else "moved"
+
+
+def _other_sessions(session: Session) -> bool:
+    """Whether the session's project folder stores transcripts of other sessions."""
+    return any(p.stem != session.session_id for p in session.path.parent.glob("*.jsonl"))
+
+
+def _merge_memory(src: Path, dst: Path, move: bool) -> list[str]:
+    """Copies or moves a project memory folder into another, merging with what is there.
+
+    Missing files are copied. Lines of ``MEMORY.md`` (the index Claude Code loads) that
+    the target lacks are appended. A file that exists in both with different content is
+    kept as is in the target and the incoming version is saved next to it with a
+    ``-merged`` suffix, so nothing is lost. With ``move`` the source is removed afterwards.
+
+    Returns:
+        Warnings about such conflicting files.
+
+    Raises:
+        OSError: If a file cannot be read, written or removed.
+    """
+    if not dst.exists():
+        if move:
+            shutil.move(src, dst)
+        else:
+            shutil.copytree(src, dst)
+        return []
+    warnings: list[str] = []
+    for file in sorted(p for p in src.rglob("*") if p.is_file()):
+        target = dst / file.relative_to(src)
+        if not target.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(file, target)
+            continue
+        incoming = file.read_bytes()
+        current = target.read_bytes()
+        if incoming == current:
+            continue
+        if file.relative_to(src) == Path("MEMORY.md"):
+            present = set(current.decode("utf-8", "replace").splitlines())
+            extra = [
+                line for line in incoming.decode("utf-8", "replace").splitlines()
+                if line.strip() and line not in present
+            ]
+            if extra:
+                prefix = "" if current.endswith(b"\n") or not current else "\n"
+                atomic_write(target, current + (prefix + "\n".join(extra) + "\n").encode("utf-8"))
+            continue
+        copy = target.with_name(f"{target.stem}-merged{target.suffix}")
+        number = 2
+        while copy.exists():
+            copy = target.with_name(f"{target.stem}-merged-{number}{target.suffix}")
+            number += 1
+        shutil.copy2(file, copy)
+        warnings.append(f"memory file {target.name} differed in the new project; the moved version is {copy.name}")
+    if move:
+        force_remove(src)
+    return warnings
+
+
+def _retarget_history(session_id: str, new_cwd: str) -> int:
+    """Points the session's prompt-history entries (``history.jsonl``) at ``new_cwd``.
+
+    Claude Code offers previous prompts (Up arrow) per project, by the ``project`` field.
+
+    Returns:
+        Number of changed entries.
+
+    Raises:
+        OSError: If the file cannot be read or written.
+    """
+    path = CLAUDE_DIR / "history.jsonl"
+    if not path.exists():
+        return 0
+    needle = f'"sessionId":"{session_id}"'.encode()
+    lines: list[bytes] = []
+    changed = 0
+    with path.open("rb") as f:
+        for raw in f:
+            if needle in raw and (obj := loads_record(raw)) and obj.get("project") != new_cwd:
+                obj["project"] = new_cwd
+                raw = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n"
+                changed += 1
+            lines.append(raw)
+    if changed:
+        atomic_write(path, b"".join(lines))
+    return changed
+
+
 def change_directory(
     session: Session, new_cwd: str, target_dir: Path, complete: bool, pinned: bool
-) -> tuple[Path, Path | None, list[str]]:
+) -> tuple[Path, Path | None, list[str], list[str]]:
     """Moves a session to a new working directory (see ``move_session``).
 
-    A complete change is preceded by a backup and also updates the desktop app's record.
-    The ``session`` object itself is not modified; the caller updates its own state.
+    Besides the session files, its project memory follows it (see ``memory_plan``), an
+    old project folder left empty is removed and the prompt history is re-pointed. A
+    complete change is preceded by a backup (including both project memories) and also
+    updates the desktop app's record. The ``session`` object itself is not modified;
+    the caller updates its own state.
 
     Args:
         session: Session to move.
@@ -239,18 +354,45 @@ def change_directory(
         pinned: Recorded in the backup so a restore can re-pin the session.
 
     Returns:
-        The new transcript path, the backup folder (None without ``complete``) and
-        warnings about steps that failed after the move itself succeeded.
+        The new transcript path, the backup folder (None without ``complete``), notes
+        about what else was done and warnings about steps that failed or need attention
+        after the move itself succeeded.
 
     Raises:
         OSError, ValueError: If the backup or the move fails; nothing was moved then.
     """
-    backup = backup_session(session, pinned, reason="dir-change") if complete else None
+    old_folder = session.path.parent
+    plan = memory_plan(session, target_dir)
+    memory_dirs = [old_folder / "memory", target_dir / "memory"]
+    backup = backup_session(session, pinned, reason="dir-change", memory_dirs=memory_dirs) if complete else None
     new_path = move_session(session, new_cwd, target_dir, complete)
+    notes: list[str] = []
     warnings: list[str] = []
     if complete and session.desktop:
         try:
             set_desktop_directory(session.desktop, new_cwd)
         except (OSError, ValueError) as e:
             warnings.append(f"The desktop app's record was not updated: {e}")
-    return new_path, backup, warnings
+    if plan:
+        # The session's own files are gone from the old folder now, so this sees only others.
+        move = not any(old_folder.glob("*.jsonl"))
+        try:
+            warnings += _merge_memory(old_folder / "memory", target_dir / "memory", move)
+            notes.append(f"Project memory {plan}.")
+        except OSError as e:
+            warnings.append(f"The project memory was not carried over: {e}")
+    if old_folder != target_dir:
+        try:
+            # An empty memory folder carries nothing and would keep the old folder alive.
+            empty_memory = old_folder / "memory"
+            if not any(old_folder.glob("*.jsonl")) and empty_memory.is_dir() and not any(empty_memory.iterdir()):
+                empty_memory.rmdir()
+            if remove_if_empty(old_folder):
+                notes.append(f"Removed the empty project folder {old_folder.name}.")
+        except OSError as e:
+            warnings.append(f"The old project folder was not removed: {e}")
+    try:
+        _retarget_history(session.session_id, new_cwd)
+    except OSError as e:
+        warnings.append(f"The prompt history was not updated: {e}")
+    return new_path, backup, notes, warnings

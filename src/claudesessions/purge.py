@@ -6,7 +6,7 @@ import shutil
 from datetime import datetime
 from pathlib import Path
 
-from claudesessions.fsutil import atomic_write, force_remove
+from claudesessions.fsutil import OS_JUNK_FILES, atomic_write, force_remove, remove_if_empty
 from claudesessions.paths import (
     BACKUP_DIR,
     CLAUDE_DIR,
@@ -17,6 +17,7 @@ from claudesessions.paths import (
     TEMP_CLAUDE_DIR,
 )
 from claudesessions.sessions import Session, desktop_record_paths
+
 
 def _drop_history_lines(path: Path, session_id: str) -> int:
     """Removes the session's entries from the prompt history (``history.jsonl``).
@@ -41,6 +42,7 @@ def _drop_history_lines(path: Path, session_id: str) -> int:
     if dropped:
         atomic_write(path, b"".join(kept))
     return dropped
+
 
 def _scrub_json_file(path: Path, session_id: str) -> int:
     """Deletes every key whose value is the session id (e.g. ``lastSessionId``).
@@ -80,6 +82,7 @@ def _scrub_json_file(path: Path, session_id: str) -> int:
         atomic_write(path, json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8"))
     return removed
 
+
 def desktop_scratch_dir(session: Session) -> Path | None:
     """Returns the session's working directory if it is a desktop-app scratch workspace."""
     if not session.cwd:
@@ -87,6 +90,7 @@ def desktop_scratch_dir(session: Session) -> Path | None:
     cwd = Path(session.cwd)
     in_workspaces = "workspaces" in (part.lower() for part in cwd.parts)
     return cwd if in_workspaces and cwd.is_relative_to(DESKTOP_DATA_DIR) and cwd.is_dir() else None
+
 
 def _config_dir_traces(session_id: str) -> list[Path]:
     """Lists files and folders named after the session id in the config dir.
@@ -137,15 +141,15 @@ def check_backup_location() -> None:
 
 
 def backup_session(
-    session: Session, pinned: bool = False, reason: str = "delete", include_memory: bool = False
+    session: Session, pinned: bool = False, reason: str = "delete", memory_dirs: list[Path] | None = None
 ) -> Path:
     """Copies everything ``purge_session`` would delete, except what is regenerable.
 
     Made before a deletion and before a complete directory change, both of which are
     otherwise irreversible. ``pinned`` and ``reason`` are only recorded in ``session.json``
-    (so a restore can re-pin the session); ``reason`` also ends the folder name. With
-    ``include_memory`` the project memory a deletion would remove (see
-    ``orphaned_memory``) is copied too.
+    (so a restore can re-pin the session); ``reason`` also ends the folder name. Project
+    memory folders in ``memory_dirs`` (those the operation removes or changes) are
+    copied too, under their project folder.
 
     The copy mirrors the original layout so restoring is a plain copy back:
     ``projects/`` -> ``~/.claude/projects``, ``config/`` -> ``~/.claude``,
@@ -170,8 +174,7 @@ def backup_session(
     try:
         sources = [(p, dest / "projects" / p.parent.name / p.name) for p in PROJECTS_DIR.glob(f"*/{sid}*")]
         sources += [(p, dest / "config" / p.relative_to(CLAUDE_DIR)) for p in _config_dir_traces(sid)]
-        if include_memory and (memory := orphaned_memory(session)):
-            sources.append((memory, dest / "projects" / memory.parent.name / memory.name))
+        sources += [(m, dest / "projects" / m.parent.name / m.name) for m in memory_dirs or [] if m.is_dir()]
         if session.desktop:
             sources.append((session.desktop.path, dest / "desktop" / session.desktop.path.relative_to(DESKTOP_DATA_DIR)))
         for source, target in sources:
@@ -203,30 +206,6 @@ def backup_session(
         raise
     return dest
 
-# Files the OS file managers drop into folders on their own; they do not keep a folder alive.
-OS_JUNK_FILES = {".DS_Store", "Thumbs.db", "desktop.ini"}
-
-
-def _remove_if_empty(folder: Path) -> bool:
-    """Removes a folder that holds nothing but ``OS_JUNK_FILES``.
-
-    Anything else, e.g. Claude Code's per-project ``memory/`` or another session, keeps
-    the folder in place.
-
-    Returns:
-        Whether the folder was removed.
-
-    Raises:
-        OSError: If the folder cannot be listed or removed.
-    """
-    entries = list(folder.iterdir())
-    if any(entry.name not in OS_JUNK_FILES or not entry.is_file() for entry in entries):
-        return False
-    for entry in entries:
-        entry.unlink()
-    folder.rmdir()
-    return True
-
 
 def purge_session(session: Session, cwd_shared: bool) -> tuple[list[str], list[str]]:
     """Permanently removes every local trace of a session kept by Claude tools.
@@ -235,7 +214,7 @@ def purge_session(session: Session, cwd_shared: bool) -> tuple[list[str], list[s
         * the transcript in every project folder (copies of the same session can exist
           under several folders) with its ``<id>/`` folder and ``<id>.*`` siblings, and
           each such project folder once nothing else is left in it (see
-          ``_remove_if_empty``; Claude Code's per-project ``memory/`` keeps it, unless
+          ``remove_if_empty``; Claude Code's per-project ``memory/`` keeps it, unless
           the session's working directory is gone, see ``orphaned_memory``),
         * files and folders named after the id anywhere in the config dir
           (``file-history``, ``todos``, ``debug``, ``session-env`` and similar),
@@ -269,7 +248,7 @@ def purge_session(session: Session, cwd_shared: bool) -> tuple[list[str], list[s
 
     def drop_if_empty(folder: Path) -> None:
         try:
-            if _remove_if_empty(folder):
+            if remove_if_empty(folder):
                 removed.append(str(folder))
         except OSError as e:
             errors.append(f"{folder}: {e}")
@@ -336,6 +315,7 @@ def delete_session(session: Session, cwd_shared: bool, pinned: bool) -> tuple[Pa
     Raises:
         OSError, ValueError: If the backup cannot be made; nothing is deleted then.
     """
-    backup = backup_session(session, pinned, include_memory=True)
+    memory = orphaned_memory(session)
+    backup = backup_session(session, pinned, memory_dirs=[memory] if memory else None)
     removed, errors = purge_session(session, cwd_shared)
     return backup, removed, errors

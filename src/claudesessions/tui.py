@@ -54,7 +54,7 @@ except ImportError:
 
 from claudesessions.catalog import ArchivedSessionError, Catalog, new_session_dir
 from claudesessions.cleanup import CleanupCandidate, clean_up, find_cleanup_candidates
-from claudesessions.operations import change_directory, rename_session
+from claudesessions.operations import change_directory, memory_plan, rename_session
 from claudesessions.paths import BACKUP_DIR, IS_WINDOWS, PROJECTS_DIR
 from claudesessions.purge import delete_session, desktop_scratch_dir, orphaned_memory
 from claudesessions.sessions import Session, load_transcript, scan_all
@@ -86,6 +86,7 @@ def format_size(size: int) -> str:
         value /= 1024
     return f"{value:.1f} GB"
 
+
 def title_styles(session: Session, pinned: bool) -> tuple[str, str]:
     """Returns the (star style, title style) for a session.
 
@@ -99,6 +100,7 @@ def title_styles(session: Session, pinned: bool) -> tuple[str, str]:
 # The title may take this many lines; the date line below it is always one line, so a list
 # entry is at most BLOCK_MAX_LINES + 1 lines high (plus the divider below it).
 BLOCK_MAX_LINES = 2
+
 
 def clamp_lines(
     text: Text, width: int, console: Console, indent: str, max_lines: int = BLOCK_MAX_LINES
@@ -131,6 +133,7 @@ def clamp_lines(
             result.append("\n" + indent)
         result.append_text(line)
     return result
+
 
 def list_prompt(
     session: Session, depth: int, pinned: bool, width: int, console: Console,
@@ -179,6 +182,7 @@ def list_prompt(
     text.append("\n" + indent)
     text.append_text(clamp_lines(body, inner, console, indent, max_lines=1))
     return text
+
 
 def render_preview(
     session: Session, entries: list[tuple[str, str, str]], total: int, pinned: bool = False,
@@ -254,6 +258,7 @@ class TextPrompt(ModalScreen[str | None]):
     def action_cancel(self) -> None:
         self.dismiss(None)
 
+
 class Confirm(ModalScreen[bool]):
     """Yes/no dialog."""
 
@@ -292,6 +297,7 @@ MENU_ITEMS: list[tuple[str, str, str] | None] = [
     ("rescan", "Refresh", "F5"),
     ("quit", "Quit", "q"),
 ]
+
 
 class ActionMenu(ModalScreen[str | None]):
     """Popup list of actions next to the pointer.
@@ -361,6 +367,7 @@ class ActionMenu(ModalScreen[str | None]):
     def action_close(self) -> None:
         self.dismiss(None)
 
+
 class SessionList(OptionList):
     """Option list where a single click only highlights; a double click or Enter selects.
 
@@ -395,6 +402,7 @@ class SessionList(OptionList):
         # `== 2` so a triple click does not select a second time.
         elif event.button == 1 and event.chain == 2:
             self.action_select()
+
 
 class SessionsApp(App[Session | None]):
     """Split-view session browser: list on the left, transcript preview on the right.
@@ -818,6 +826,8 @@ class SessionsApp(App[Session | None]):
             message.append(f"{session.title}\n\n")
             message.append(f"from: {session.cwd}\nto:   {new_cwd}\n\n")
             message.append(f"Session files will be moved to: {target}\n", style="dim")
+            if plan := memory_plan(session, target):
+                message.append(f"Project memory will be {plan}.\n", style="dim")
             if complete:
                 message.append(
                     '\nEvery directory field is rewritten: all "cwd" values in the transcript and the '
@@ -839,20 +849,27 @@ class SessionsApp(App[Session | None]):
     def change_dir_worker(self, session: Session, new_cwd: str, target: Path, complete: bool, pinned: bool) -> None:
         old_key = str(session.path)
         try:
-            new_path, backup, warnings = change_directory(session, new_cwd, target, complete, pinned)
+            new_path, backup, notes, warnings = change_directory(session, new_cwd, target, complete, pinned)
         except (OSError, ValueError) as e:
             self.call_from_thread(
                 self.notify, f"Could not change the directory: {e}", severity="error", timeout=20
             )
             return
-        self.call_from_thread(self._dir_changed, old_key, session, new_path, new_cwd, backup, warnings)
+        self.call_from_thread(self._dir_changed, old_key, session, new_path, new_cwd, backup, notes, warnings)
 
     def _dir_changed(
-        self, old_key: str, session: Session, new_path: Path, new_cwd: str, backup: Path | None, warnings: list[str]
+        self,
+        old_key: str,
+        session: Session,
+        new_path: Path,
+        new_cwd: str,
+        backup: Path | None,
+        notes: list[str],
+        warnings: list[str],
     ) -> None:
         self.catalog.moved(old_key, session, new_path, new_cwd)
         self._rebuild_list(str(new_path))
-        text = f"Session directory: {new_cwd}"
+        text = "\n".join([f"Session directory: {new_cwd}", *notes])
         if backup:
             text += f"\nBackup: {backup}"
         self.notify(text, timeout=15)

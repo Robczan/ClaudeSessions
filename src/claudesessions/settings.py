@@ -39,6 +39,7 @@ def load_settings() -> dict:
         raise ValueError(f"the file was corrupt ({e}); it was kept as {backup.name}") from e
     return settings
 
+
 def update_settings(**changes: object) -> None:
     """Sets the given keys in ``SETTINGS_FILE`` and writes it atomically.
 
