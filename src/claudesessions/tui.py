@@ -53,7 +53,7 @@ except ImportError:
 from claudesessions.catalog import ArchivedSessionError, Catalog, new_session_dir
 from claudesessions.operations import change_directory, rename_session
 from claudesessions.paths import BACKUP_DIR, IS_WINDOWS, PROJECTS_DIR
-from claudesessions.purge import delete_session, desktop_scratch_dir
+from claudesessions.purge import delete_session, desktop_scratch_dir, orphaned_memory
 from claudesessions.sessions import Session, load_transcript, scan_all
 from claudesessions.terminal import open_in_terminal, restore_terminal_title, resume_in_claude, set_terminal_title
 
@@ -811,6 +811,7 @@ class SessionsApp(App[Session | None]):
         index = self.query_one("#sessions", OptionList).highlighted or 0
         cwd_shared = self.catalog.cwd_shared(session)
         scratch = None if cwd_shared else desktop_scratch_dir(session)
+        memory = orphaned_memory(session)
 
         def confirmed(ok: bool | None) -> None:
             if ok:
@@ -830,6 +831,12 @@ class SessionsApp(App[Session | None]):
         )
         if scratch:
             message.append(f"\nAlso the desktop app's scratch working directory:\n{scratch}\n", style="yellow")
+        if memory:
+            message.append(
+                "\nThe working directory no longer exists and no other session uses this project, "
+                f"so its project memory is deleted too (it is included in the backup):\n{memory}\n",
+                style="yellow",
+            )
         if session.desktop:
             # The app keeps its session list in memory and writes records back to disk,
             # so a record deleted while it runs reappears (observed on Windows).

@@ -104,12 +104,36 @@ def _config_dir_traces(session_id: str) -> list[Path]:
         dirnames[:] = [d for d in dirnames if session_id not in d]
     return found
 
-def backup_session(session: Session, pinned: bool = False, reason: str = "delete") -> Path:
+
+def orphaned_memory(session: Session) -> Path | None:
+    """Returns the project memory that deleting this session would leave without a user.
+
+    That is the ``memory/`` folder of the session's project folder when the session's
+    working directory no longer exists and no other session is stored in that folder.
+    Claude Code reads a project memory only for sessions started in its directory, so
+    such memory is unreachable unless the directory is recreated.
+    """
+    folder = session.path.parent
+    memory = folder / "memory"
+    if not session.cwd or Path(session.cwd).exists() or not memory.is_dir():
+        return None
+    for entry in folder.iterdir():
+        own = entry.name.startswith(session.session_id) or entry == memory
+        if not own and not (entry.name in OS_JUNK_FILES and entry.is_file()):
+            return None
+    return memory
+
+
+def backup_session(
+    session: Session, pinned: bool = False, reason: str = "delete", include_memory: bool = False
+) -> Path:
     """Copies everything ``purge_session`` would delete, except what is regenerable.
 
     Made before a deletion and before a complete directory change, both of which are
     otherwise irreversible. ``pinned`` and ``reason`` are only recorded in ``session.json``
-    (so a restore can re-pin the session); ``reason`` also ends the folder name.
+    (so a restore can re-pin the session); ``reason`` also ends the folder name. With
+    ``include_memory`` the project memory a deletion would remove (see
+    ``orphaned_memory``) is copied too.
 
     The copy mirrors the original layout so restoring is a plain copy back:
     ``projects/`` -> ``~/.claude/projects``, ``config/`` -> ``~/.claude``,
@@ -137,6 +161,8 @@ def backup_session(session: Session, pinned: bool = False, reason: str = "delete
     try:
         sources = [(p, dest / "projects" / p.parent.name / p.name) for p in PROJECTS_DIR.glob(f"*/{sid}*")]
         sources += [(p, dest / "config" / p.relative_to(CLAUDE_DIR)) for p in _config_dir_traces(sid)]
+        if include_memory and (memory := orphaned_memory(session)):
+            sources.append((memory, dest / "projects" / memory.parent.name / memory.name))
         if session.desktop:
             sources.append((session.desktop.path, dest / "desktop" / session.desktop.path.relative_to(DESKTOP_DATA_DIR)))
         for source, target in sources:
@@ -200,7 +226,8 @@ def purge_session(session: Session, cwd_shared: bool) -> tuple[list[str], list[s
         * the transcript in every project folder (copies of the same session can exist
           under several folders) with its ``<id>/`` folder and ``<id>.*`` siblings, and
           each such project folder once nothing else is left in it (see
-          ``_remove_if_empty``; Claude Code's per-project ``memory/`` keeps it),
+          ``_remove_if_empty``; Claude Code's per-project ``memory/`` keeps it, unless
+          the session's working directory is gone, see ``orphaned_memory``),
         * files and folders named after the id anywhere in the config dir
           (``file-history``, ``todos``, ``debug``, ``session-env`` and similar),
         * the session's lines in ``history.jsonl``,
@@ -238,10 +265,14 @@ def purge_session(session: Session, cwd_shared: bool) -> tuple[list[str], list[s
         except OSError as e:
             errors.append(f"{folder}: {e}")
 
+    # Checked before anything is deleted: the session's own files count as "no other session".
+    memory = orphaned_memory(session)
     project_dirs = set()
     for path in PROJECTS_DIR.glob(f"*/{sid}*"):
         project_dirs.add(path.parent)
         drop(path)
+    if memory:
+        drop(memory)
     for folder in project_dirs:
         drop_if_empty(folder)
 
@@ -296,6 +327,6 @@ def delete_session(session: Session, cwd_shared: bool, pinned: bool) -> tuple[Pa
     Raises:
         OSError, ValueError: If the backup cannot be made; nothing is deleted then.
     """
-    backup = backup_session(session, pinned)
+    backup = backup_session(session, pinned, include_memory=True)
     removed, errors = purge_session(session, cwd_shared)
     return backup, removed, errors

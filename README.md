@@ -104,7 +104,9 @@ Neither mode touches the text of messages or tool results.
 - the transcript in every project folder, with its subagent files and other files of the
   same session,
 - the project folder itself once it is empty. Claude Code's per-project `memory/` folder
-  is kept, and so is the project folder that holds it,
+  is kept, and so is the project folder that holds it, unless the session's working
+  directory no longer exists and no other session is stored there: then the memory is
+  unreachable, so it is deleted too (after being included in the backup),
 - `file-history`, `todos`, `debug`, `session-env` and similar entries named after the
   session,
 - the session's lines in `history.jsonl`,
