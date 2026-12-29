@@ -824,7 +824,8 @@ class SessionsApp(App[Session | None]):
         message.append(
             "These will be deleted: the transcript (including copies in other projects), "
             "subagent files, prompt history, file-history, references in .claude.json, "
-            "the desktop app entry, MCP logs and temporary files.\n",
+            "the desktop app entry, MCP logs and temporary files. The project folder goes "
+            "too once nothing else is left in it (a project memory keeps it).\n",
             style="dim",
         )
         if scratch:

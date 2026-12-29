@@ -168,12 +168,39 @@ def backup_session(session: Session, pinned: bool = False, reason: str = "delete
         raise
     return dest
 
+# Files the OS file managers drop into folders on their own; they do not keep a folder alive.
+OS_JUNK_FILES = {".DS_Store", "Thumbs.db", "desktop.ini"}
+
+
+def _remove_if_empty(folder: Path) -> bool:
+    """Removes a folder that holds nothing but ``OS_JUNK_FILES``.
+
+    Anything else, e.g. Claude Code's per-project ``memory/`` or another session, keeps
+    the folder in place.
+
+    Returns:
+        Whether the folder was removed.
+
+    Raises:
+        OSError: If the folder cannot be listed or removed.
+    """
+    entries = list(folder.iterdir())
+    if any(entry.name not in OS_JUNK_FILES or not entry.is_file() for entry in entries):
+        return False
+    for entry in entries:
+        entry.unlink()
+    folder.rmdir()
+    return True
+
+
 def purge_session(session: Session, cwd_shared: bool) -> tuple[list[str], list[str]]:
     """Permanently removes every local trace of a session kept by Claude tools.
 
     Covered:
         * the transcript in every project folder (copies of the same session can exist
-          under several folders) with its ``<id>/`` folder and ``<id>.*`` siblings,
+          under several folders) with its ``<id>/`` folder and ``<id>.*`` siblings, and
+          each such project folder once nothing else is left in it (see
+          ``_remove_if_empty``; Claude Code's per-project ``memory/`` keeps it),
         * files and folders named after the id anywhere in the config dir
           (``file-history``, ``todos``, ``debug``, ``session-env`` and similar),
         * the session's lines in ``history.jsonl``,
@@ -181,7 +208,7 @@ def purge_session(session: Session, cwd_shared: bool) -> tuple[list[str], list[s
         * the desktop app's session record (``local_*.json`` with this ``cliSessionId``)
           and, unless shared with another session, its scratch workspace,
         * CLI cache files (MCP logs) mentioning the id,
-        * temp scratchpad folders.
+        * temp scratchpad folders, and their per-project parent once empty.
 
     Not covered: desktop app logs, other transcripts quoting the id, and copies made
     by other programs (backups, sync clients, editors).
@@ -204,8 +231,19 @@ def purge_session(session: Session, cwd_shared: bool) -> tuple[list[str], list[s
         except OSError as e:
             errors.append(f"{path}: {e}")
 
+    def drop_if_empty(folder: Path) -> None:
+        try:
+            if _remove_if_empty(folder):
+                removed.append(str(folder))
+        except OSError as e:
+            errors.append(f"{folder}: {e}")
+
+    project_dirs = set()
     for path in PROJECTS_DIR.glob(f"*/{sid}*"):
+        project_dirs.add(path.parent)
         drop(path)
+    for folder in project_dirs:
+        drop_if_empty(folder)
 
     for path in _config_dir_traces(sid):
         drop(path)
@@ -244,6 +282,7 @@ def purge_session(session: Session, cwd_shared: bool) -> tuple[list[str], list[s
 
     for path in TEMP_CLAUDE_DIR.glob(f"*/{sid}"):
         drop(path)
+        drop_if_empty(path.parent)
 
     return removed, errors
 
