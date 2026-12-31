@@ -180,7 +180,7 @@ def backup_session(
     try:
         sources = [(p, dest / "projects" / p.parent.name / p.name) for p in PROJECTS_DIR.glob(f"*/{sid}*")]
         sources += [(p, dest / "config" / p.relative_to(CLAUDE_DIR)) for p in _config_dir_traces(sid)]
-        sources += [(m, dest / "projects" / m.parent.name / m.name) for m in memory_dirs or [] if m.is_dir()]
+        sources += [(m, dest / "projects" / m.parent.name / m.name) for m in dict.fromkeys(memory_dirs or []) if m.is_dir()]
         if session.desktop:
             sources.append((session.desktop.path, dest / "desktop" / session.desktop.path.relative_to(DESKTOP_DATA_DIR)))
         for source, target in sources:

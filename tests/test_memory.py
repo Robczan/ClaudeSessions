@@ -182,11 +182,14 @@ def saved_prompt_from(text: str) -> str:
 def test_repeating_full_change_repairs_a_session_moved_earlier(root: Path, make_project, make_session) -> None:
     """The reported case: notes written to the old project after the session had moved."""
     stale = make_project(root / "gone", NOTES)
-    make_project(root / "here", exists=True)
+    # Its own memory is both the old and the new one here, and must be backed up once.
+    make_project(root / "here", {"own.md": "own"}, exists=True)
     path = make_session(root / "here", SID, memory_of=root / "gone")
     assert str(stale / "memory") in saved_prompt(path)
     new_path, backup, _, warnings = move(root / "here", complete=True)
     assert new_path == path and backup
+    assert (backup / "projects" / path.parent.name / "memory" / "own.md").read_text() == "own"
+    assert names(path.parent / "memory") == ["own.md"]
     assert str(path.parent / "memory") in saved_prompt(path)
     assert str(stale / "memory") not in saved_prompt(path)
     assert any(str(stale) in w and "1 note" in w for w in warnings)
