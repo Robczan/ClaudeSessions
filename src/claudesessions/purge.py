@@ -3,10 +3,12 @@
 import json
 import os
 import shutil
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
 from claudesessions.fsutil import OS_JUNK_FILES, atomic_write, force_remove, remove_if_empty
+from claudesessions.memory import MEMORY_DIR_NAME, memory_notes, remove_if_unneeded
 from claudesessions.paths import (
     BACKUP_DIR,
     CLAUDE_DIR,
@@ -110,16 +112,20 @@ def _config_dir_traces(session_id: str) -> list[Path]:
 
 
 def orphaned_memory(session: Session) -> Path | None:
-    """Returns the project memory that deleting this session would leave without a user.
+    """Returns the project notes that deleting this session would leave without a user.
 
-    That is the ``memory/`` folder of the session's project folder when the session's
-    working directory no longer exists and no other session is stored in that folder.
-    Claude Code reads a project memory only for sessions started in its directory, so
-    such memory is unreachable unless the directory is recreated.
+    That is the ``memory/`` folder of the session's project folder when it holds notes, the
+    session's working directory no longer exists and no other session is stored in that
+    folder. Claude Code reads a project memory only for sessions started in its directory,
+    so nothing would read such notes unless the directory is recreated. They may still be
+    worth keeping, so deleting them is up to the user (see ``delete_session``).
+
+    Raises:
+        OSError: If the project folder cannot be read.
     """
     folder = session.path.parent
-    memory = folder / "memory"
-    if not session.cwd or Path(session.cwd).exists() or not memory.is_dir():
+    memory = folder / MEMORY_DIR_NAME
+    if not session.cwd or Path(session.cwd).exists() or not memory_notes(memory):
         return None
     for entry in folder.iterdir():
         own = entry.name.startswith(session.session_id) or entry == memory
@@ -207,15 +213,16 @@ def backup_session(
     return dest
 
 
-def purge_session(session: Session, cwd_shared: bool) -> tuple[list[str], list[str]]:
+def purge_session(
+    session: Session, cwd_shared: bool, memory: Path | None = None
+) -> tuple[list[str], list[str]]:
     """Permanently removes every local trace of a session kept by Claude tools.
 
     Covered:
         * the transcript in every project folder (copies of the same session can exist
           under several folders) with its ``<id>/`` folder and ``<id>.*`` siblings, and
           each such project folder once nothing else is left in it (see
-          ``remove_if_empty``; Claude Code's per-project ``memory/`` keeps it, unless
-          the session's working directory is gone, see ``orphaned_memory``),
+          ``remove_if_unneeded``; notes in Claude Code's per-project ``memory/`` keep it),
         * files and folders named after the id anywhere in the config dir
           (``file-history``, ``todos``, ``debug``, ``session-env`` and similar),
         * the session's lines in ``history.jsonl``,
@@ -231,6 +238,7 @@ def purge_session(session: Session, cwd_shared: bool) -> tuple[list[str], list[s
     Args:
         session: Session to remove.
         cwd_shared: Whether another session uses the same working directory.
+        memory: Project memory to delete as well; None keeps all notes.
 
     Returns:
         Descriptions of removed items and of failures; a failure does not stop the rest.
@@ -246,15 +254,13 @@ def purge_session(session: Session, cwd_shared: bool) -> tuple[list[str], list[s
         except OSError as e:
             errors.append(f"{path}: {e}")
 
-    def drop_if_empty(folder: Path) -> None:
+    def drop_if(remover: Callable[[Path], bool], folder: Path) -> None:
         try:
-            if remove_if_empty(folder):
+            if remover(folder):
                 removed.append(str(folder))
         except OSError as e:
             errors.append(f"{folder}: {e}")
 
-    # Checked before anything is deleted: the session's own files count as "no other session".
-    memory = orphaned_memory(session)
     project_dirs = set()
     for path in PROJECTS_DIR.glob(f"*/{sid}*"):
         project_dirs.add(path.parent)
@@ -262,7 +268,7 @@ def purge_session(session: Session, cwd_shared: bool) -> tuple[list[str], list[s
     if memory:
         drop(memory)
     for folder in project_dirs:
-        drop_if_empty(folder)
+        drop_if(remove_if_unneeded, folder)
 
     for path in _config_dir_traces(sid):
         drop(path)
@@ -301,13 +307,22 @@ def purge_session(session: Session, cwd_shared: bool) -> tuple[list[str], list[s
 
     for path in TEMP_CLAUDE_DIR.glob(f"*/{sid}"):
         drop(path)
-        drop_if_empty(path.parent)
+        drop_if(remove_if_empty, path.parent)
 
     return removed, errors
 
 
-def delete_session(session: Session, cwd_shared: bool, pinned: bool) -> tuple[Path, list[str], list[str]]:
+def delete_session(
+    session: Session, cwd_shared: bool, pinned: bool, delete_notes: bool = False
+) -> tuple[Path, list[str], list[str]]:
     """Backs a session up, then purges it (see ``backup_session`` and ``purge_session``).
+
+    Args:
+        session: Session to delete.
+        cwd_shared: Whether another session uses the same working directory.
+        pinned: Recorded in the backup so a restore can re-pin the session.
+        delete_notes: Also delete the project notes nothing would read any more (see
+            ``orphaned_memory``), after adding them to the backup.
 
     Returns:
         The backup folder, descriptions of removed items and of failures.
@@ -315,7 +330,8 @@ def delete_session(session: Session, cwd_shared: bool, pinned: bool) -> tuple[Pa
     Raises:
         OSError, ValueError: If the backup cannot be made; nothing is deleted then.
     """
-    memory = orphaned_memory(session)
+    # Checked before anything is deleted: the session's own files count as "no other session".
+    memory = orphaned_memory(session) if delete_notes else None
     backup = backup_session(session, pinned, memory_dirs=[memory] if memory else None)
-    removed, errors = purge_session(session, cwd_shared)
+    removed, errors = purge_session(session, cwd_shared, memory)
     return backup, removed, errors

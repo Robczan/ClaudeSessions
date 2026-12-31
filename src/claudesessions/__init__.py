@@ -6,6 +6,7 @@ The package is split into a UI-independent core and a front end:
 * ``settings`` – this tool's settings file (pins, archive, new-session directory),
 * ``sessions`` – the session model and read-only access to transcripts,
 * ``catalog`` – known sessions with pins and archive, display order and checks,
+* ``memory`` – project notes: what counts as notes, merging them,
 * ``operations`` – renaming and moving sessions,
 * ``purge`` – backups and permanent deletion,
 * ``cleanup`` – removing unneeded project folders,

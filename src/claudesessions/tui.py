@@ -19,8 +19,8 @@ a new terminal tab (see ``open_in_terminal``), n starts a new session in
 r renames, c changes the session's working directory, C (Shift+C) changes it completely,
 rewriting every directory field after a backup (see ``move_session``), Delete, Backspace
 (the Mac "delete" key) or x permanently removes the session together with every local
-trace of it (see ``purge_session``), u removes unneeded project folders (see
-``cleanup``), F5 rescans, Tab switches focus between the list and
+trace of it (see ``purge_session``), u removes unneeded project folders and offers to move
+or delete notes left without a project (see ``cleanup``), F5 rescans, Tab switches focus between the list and
 the preview, q quits.
 
 Runs on macOS and Windows. Installed as a uv tool, it provides the ``claudesessions``
@@ -53,7 +53,8 @@ except ImportError:
     sys.exit("The textual package is missing. Reinstall the tool with: uv tool install --reinstall claudesessions")
 
 from claudesessions.catalog import ArchivedSessionError, Catalog, new_session_dir
-from claudesessions.cleanup import CleanupCandidate, clean_up, find_cleanup_candidates
+from claudesessions.cleanup import CleanupCandidate, CleanupResult, clean_up, find_cleanup_candidates
+from claudesessions.memory import describe_notes
 from claudesessions.operations import change_directory, memory_plan, rename_session
 from claudesessions.paths import BACKUP_DIR, IS_WINDOWS, PROJECTS_DIR
 from claudesessions.purge import delete_session, desktop_scratch_dir, orphaned_memory
@@ -73,7 +74,7 @@ APP_TITLE = "Claude Code Sessions"
 LIST_MIN_WIDTH = 30
 TIME_FMT = "%Y-%m-%d %H:%M"
 PREVIEW_MAX_CHARS = 4000
-# Folders listed by name in the clean-up confirmation; the rest are only counted.
+# Folders without notes listed by name in the clean-up dialog; the rest are only counted.
 CLEANUP_MAX_LISTED = 15
 
 
@@ -280,6 +281,34 @@ class Confirm(ModalScreen[bool]):
     def action_answer(self, value: bool) -> None:
         self.dismiss(value)
 
+
+class ConfirmDeleteWithNotes(ModalScreen[str | None]):
+    """Confirms deleting a session whose project notes nothing would read afterwards.
+
+    Dismisses with "keep" (delete the session, keep the notes), "delete" (delete both)
+    or None when cancelled.
+    """
+
+    BINDINGS = [
+        Binding("enter", "answer('keep')", "Keep notes", priority=True),
+        Binding("d", "answer('delete')", "Delete notes"),
+        Binding("n", "answer('')", "No"),
+        Binding("escape", "answer('')", "No", show=False),
+    ]
+
+    def __init__(self, message: Text) -> None:
+        super().__init__()
+        self._message = message
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="dialog"):
+            yield Static(self._message)
+            yield Label("Enter – delete, keep the notes   d – delete the notes too   Esc / n – no", classes="hint")
+
+    def action_answer(self, value: str) -> None:
+        self.dismiss(value or None)
+
+
 # (action, label, shortcut) rows of the action menu; None draws a separator. The shortcuts
 # only document the app bindings. "toggle_pin" is relabelled "Unpin" for pinned sessions and
 # "toggle_archive" "Unarchive" for archived ones.
@@ -368,6 +397,136 @@ class ActionMenu(ModalScreen[str | None]):
         self.dismiss(None)
 
 
+class ProjectPicker(ModalScreen[str | None]):
+    """List of projects to choose from; dismisses with the chosen project folder or None."""
+
+    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+
+    def __init__(self, title: str, projects: list[tuple[str, str]]) -> None:
+        """Args: title: heading; projects: (project folder, label) pairs."""
+        super().__init__()
+        self._title = title
+        self._projects = projects
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="dialog"):
+            yield Label(self._title, classes="dialog-title")
+            yield OptionList(*(Option(Text(label), id=folder) for folder, label in self._projects))
+            yield Label("Enter – choose   Esc – cancel", classes="hint")
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        event.stop()
+        self.dismiss(event.option.id)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class CleanupDialog(ModalScreen[dict[str, str | None] | None]):
+    """Clean-up confirmation that lets the user decide about every folder with notes.
+
+    Dismisses with None when cancelled, otherwise with the folders to act on: folder name
+    -> project folder to move its notes to, or None to delete it. Folders absent from the
+    result are kept, which is the default.
+    """
+
+    BINDINGS = [
+        Binding("enter", "apply", "Apply", priority=True),
+        Binding("space", "choose", "Choose"),
+        Binding("k", "keep", "Keep"),
+        Binding("m", "move", "Move"),
+        Binding("d", "remove", "Delete"),
+        Binding("escape", "cancel", "Cancel"),
+    ]
+
+    def __init__(
+        self, message: Text, with_notes: list[CleanupCandidate], projects: list[tuple[str, str]]
+    ) -> None:
+        """Args: message: about the other folders; projects: see ``ProjectPicker``."""
+        super().__init__()
+        self._message = message
+        self._with_notes = with_notes
+        self._projects = projects
+        self._decisions: dict[str, str | None] = {}
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="dialog"):
+            yield Label(f"Folders with notes ({len(self._with_notes)})", classes="dialog-title")
+            yield Static(
+                Text("Their directories no longer exist, so Claude Code does not read these notes.", style="dim")
+            )
+            yield OptionList(*(Option(self._row(c), id=c.folder.name) for c in self._with_notes), id="with-notes")
+            yield Label("k – keep   m – move to another project   d – delete   Space / click – choose", classes="hint")
+            with VerticalScroll(id="cleanup-rest"):
+                yield Static(self._message)
+            yield Label("Enter – apply   Esc – cancel", classes="hint")
+
+    def on_mount(self) -> None:
+        self.query_one("#with-notes", OptionList).focus()
+
+    def _row(self, candidate: CleanupCandidate) -> Text:
+        name = candidate.folder.name
+        if name not in self._decisions:
+            state, style = "keep", "bold green"
+        elif target := self._decisions[name]:
+            state, style = f"move to {dict(self._projects)[target]}", "bold yellow"
+        else:
+            state, style = "delete", "bold red"
+        return Text.assemble((name, NAMED_STYLE), (f"  {candidate.notes}\n", "dim"), "  → ", (state, style))
+
+    def _highlighted(self) -> CleanupCandidate | None:
+        index = self.query_one("#with-notes", OptionList).highlighted
+        return None if index is None else self._with_notes[index]
+
+    def _refresh_row(self, candidate: CleanupCandidate) -> None:
+        self.query_one("#with-notes", OptionList).replace_option_prompt(candidate.folder.name, self._row(candidate))
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        """A click on a row; Enter is taken by the dialog itself."""
+        event.stop()
+        self.action_choose()
+
+    def action_choose(self) -> None:
+        if self._highlighted() is None:
+            return
+        actions = {"keep": self.action_keep, "move": self.action_move, "delete": self.action_remove}
+        items: list[tuple[str, str, str] | None] = [
+            ("keep", "Keep", "k"), ("move", "Move to another project", "m"), ("delete", "Delete", "d"),
+        ]
+        self.app.push_screen(ActionMenu(items, None, None), lambda chosen: actions[chosen]() if chosen else None)
+
+    def action_keep(self) -> None:
+        if candidate := self._highlighted():
+            self._decisions.pop(candidate.folder.name, None)
+            self._refresh_row(candidate)
+
+    def action_remove(self) -> None:
+        if candidate := self._highlighted():
+            self._decisions[candidate.folder.name] = None
+            self._refresh_row(candidate)
+
+    def action_move(self) -> None:
+        candidate = self._highlighted()
+        if candidate is None:
+            return
+        if not self._projects:
+            self.notify("There is no project to move the notes to.", severity="warning")
+            return
+
+        def picked(folder: str | None) -> None:
+            if folder:
+                self._decisions[candidate.folder.name] = folder
+                self._refresh_row(candidate)
+
+        self.app.push_screen(ProjectPicker(f"Move the notes of {candidate.folder.name} to:", self._projects), picked)
+
+    def action_apply(self) -> None:
+        self.dismiss(self._decisions)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
 class SessionList(OptionList):
     """Option list where a single click only highlights; a double click or Enter selects.
 
@@ -417,12 +576,14 @@ class SessionsApp(App[Session | None]):
     #sessions { width: 30%; border: round $primary; text-wrap: nowrap; text-overflow: ellipsis; }
     #sessions > .option-list--separator { color: $foreground 30%; }
     #preview-pane { width: 1fr; border: round $secondary; padding: 0 1; }
-    TextPrompt, Confirm { align: center middle; }
+    TextPrompt, Confirm, ConfirmDeleteWithNotes, ProjectPicker, CleanupDialog { align: center middle; }
     /* Only box-drawing borders (round): macOS Terminal.app draws the block glyphs of the
        "tall" and "thick" styles (▊ ▎ █) from the font, leaving gaps between rows. */
-    .dialog { width: 90; max-width: 95%; height: auto; padding: 1 2; border: round $accent; background: $surface; }
+    .dialog { width: 90; max-width: 95%; height: auto; max-height: 100%; padding: 1 2; border: round $accent; background: $surface; }
     Input { border: round $border-blurred; }
     Input:focus { border: round $border; }
+    .dialog OptionList, .dialog OptionList:focus { border: round $border-blurred; max-height: 30vh; }
+    #cleanup-rest { height: auto; max-height: 20vh; margin-top: 1; }
     .dialog-title { text-style: bold; margin-bottom: 1; }
     .hint { color: $text-muted; margin-top: 1; }
     """
@@ -718,39 +879,74 @@ class SessionsApp(App[Session | None]):
         if not candidates:
             self.notify(f"Nothing to clean up in {PROJECTS_DIR}.")
             return
+        with_notes = [c for c in candidates if c.notes]
+        unneeded = [c for c in candidates if not c.notes]
         message = Text()
-        message.append(f"Remove {len(candidates)} unneeded project folder(s)?\n\n", style="bold")
-        message.append(f"From {PROJECTS_DIR}:\n", style="dim")
-        shown = CLEANUP_MAX_LISTED
-        for candidate in candidates[:shown]:
-            message.append(f"  {candidate.folder.name}", style=NAMED_STYLE)
-            message.append(f"  – {candidate.reason}\n", style="dim")
-        if len(candidates) > shown:
-            message.append(f"  … and {len(candidates) - shown} more\n", style="dim")
-        message.append(
-            "\nNone of them holds a session. Folders whose directory still exists keep their "
-            "project memory and are not listed.\n",
-            style="dim",
-        )
+        if unneeded:
+            message.append(f"Remove {len(unneeded)} project folder(s) without sessions and notes?\n\n", style="bold")
+            message.append(f"From {PROJECTS_DIR}:\n", style="dim")
+            for candidate in unneeded[:CLEANUP_MAX_LISTED]:
+                message.append(f"  {candidate.folder.name}", style=NAMED_STYLE)
+                message.append(f"  – {candidate.reason}\n", style="dim")
+            if len(unneeded) > CLEANUP_MAX_LISTED:
+                message.append(f"  … and {len(unneeded) - CLEANUP_MAX_LISTED} more\n", style="dim")
+        else:
+            message.append("There are no other folders to remove.\n", style="dim")
         message.append(f"\nA backup will be made first, in:\n{BACKUP_DIR}\n", style="green")
-        self.push_screen(Confirm(message), lambda ok: self.cleanup_worker(candidates) if ok else None)
+
+        def decided(decisions: dict[str, str | None] | None) -> None:
+            if decisions is None:
+                return
+            remove = unneeded + [c for c in with_notes if c.folder.name in decisions and not decisions[c.folder.name]]
+            move = [(c, Path(target)) for c in with_notes if (target := decisions.get(c.folder.name))]
+            if not remove and not move:
+                self.notify("Nothing removed; the folders with notes were kept.")
+                return
+            self.cleanup_worker(remove, move)
+
+        if with_notes:
+            self.push_screen(CleanupDialog(message, with_notes, self._projects()), decided)
+        else:
+            self.push_screen(Confirm(message), lambda ok: decided({}) if ok else None)
+
+    def _projects(self) -> list[tuple[str, str]]:
+        """Lists projects with sessions in an existing directory, most recently used first.
+
+        Returns:
+            (project folder, working directory) pairs.
+        """
+        projects: dict[str, str] = {}
+        for session in sorted(self.catalog.sessions.values(), key=lambda s: s.last_used, reverse=True):
+            if session.cwd and session.cwd_exists:
+                projects.setdefault(str(session.path.parent), session.cwd)
+        return list(projects.items())
 
     @work(thread=True, exclusive=True, group="cleanup")
-    def cleanup_worker(self, candidates: list[CleanupCandidate]) -> None:
+    def cleanup_worker(self, remove: list[CleanupCandidate], move: list[tuple[CleanupCandidate, Path]]) -> None:
         try:
-            backup, removed, errors = clean_up(candidates)
+            result = clean_up(remove, move)
         except (OSError, ValueError) as e:
             self.call_from_thread(
-                self.notify, f"Clean-up aborted – the backup could not be made, nothing was removed: {e}",
-                severity="error", timeout=20,
+                self.notify, f"Clean-up aborted, nothing was removed: {e}", severity="error", timeout=20,
             )
             return
-        text = f"Removed {len(removed)} project folder(s)." + (f" Backup: {backup}" if backup else "")
-        self.call_from_thread(self.notify, text, timeout=15)
-        if errors:
-            self.call_from_thread(
-                self.notify, "Could not remove:\n" + "\n".join(errors[:5]), severity="error", timeout=20
+        self.call_from_thread(self._cleaned_up, result)
+
+    def _cleaned_up(self, result: CleanupResult) -> None:
+        text = f"Removed {len(result.removed)} project folder(s)."
+        if result.moved:
+            text += f"\nNotes moved from: {', '.join(result.moved)}"
+        if result.backup:
+            text += f"\nBackup: {result.backup}"
+        self.notify(text, timeout=15)
+        if result.skipped:
+            self.notify(
+                "Kept, because they changed in the meantime: " + ", ".join(result.skipped), severity="warning", timeout=20
             )
+        for warning in result.warnings:
+            self.notify(warning, severity="warning", timeout=20)
+        if result.errors:
+            self.notify("Could not clean up:\n" + "\n".join(result.errors[:5]), severity="error", timeout=20)
 
     def action_rescan(self) -> None:
         self.query_one("#preview", Static).update("Loading sessions…")
@@ -820,14 +1016,22 @@ class SessionsApp(App[Session | None]):
             if checked is None:
                 return
             new_cwd, target = checked
+            try:
+                plan = memory_plan(session, new_cwd, target)
+            except OSError as e:
+                self.notify(f"Cannot change the directory: the project memory is unreadable: {e}", severity="error")
+                return
             message = Text()
             question = "Change the session's working directory completely?" if complete else "Change the session's working directory?"
             message.append(f"{question}\n\n", style="bold")
             message.append(f"{session.title}\n\n")
             message.append(f"from: {session.cwd}\nto:   {new_cwd}\n\n")
             message.append(f"Session files will be moved to: {target}\n", style="dim")
-            if plan := memory_plan(session, target):
-                message.append(f"Project memory will be {plan}.\n", style="dim")
+            if plan:
+                message.append(f"Project memory will be {plan}.\n", style="yellow")
+            message.append(
+                "The memory folder named in the session's saved instructions is updated.\n", style="dim"
+            )
             if complete:
                 message.append(
                     '\nEvery directory field is rewritten: all "cwd" values in the transcript and the '
@@ -883,12 +1087,17 @@ class SessionsApp(App[Session | None]):
         index = self.query_one("#sessions", OptionList).highlighted or 0
         cwd_shared = self.catalog.cwd_shared(session)
         scratch = None if cwd_shared else desktop_scratch_dir(session)
-        memory = orphaned_memory(session)
+        try:
+            memory = orphaned_memory(session)
+            notes = describe_notes(memory) if memory else None
+        except OSError as e:
+            self.notify(f"Cannot delete the session: its project folder is unreadable: {e}", severity="error")
+            return
 
-        def confirmed(ok: bool | None) -> None:
+        def confirmed(ok: bool | None, delete_notes: bool = False) -> None:
             if ok:
                 self.notify("Deleting the session…")
-                self.purge_worker(session, cwd_shared, index, self.catalog.is_pinned(session))
+                self.purge_worker(session, cwd_shared, index, self.catalog.is_pinned(session), delete_notes)
 
         message = Text()
         message.append("Permanently delete the session?\n\n", style="bold red")
@@ -898,15 +1107,17 @@ class SessionsApp(App[Session | None]):
             "These will be deleted: the transcript (including copies in other projects), "
             "subagent files, prompt history, file-history, references in .claude.json, "
             "the desktop app entry, MCP logs and temporary files. The project folder goes "
-            "too once nothing else is left in it (a project memory keeps it).\n",
+            "too once nothing else is left in it (project notes keep it).\n",
             style="dim",
         )
         if scratch:
             message.append(f"\nAlso the desktop app's scratch working directory:\n{scratch}\n", style="yellow")
         if memory:
+            message.append(f"\nThis project has a memory with {notes}:\n{memory}\n", style="bold yellow")
             message.append(
-                "\nThe working directory no longer exists and no other session uses this project, "
-                f"so its project memory is deleted too (it is included in the backup):\n{memory}\n",
+                "Its directory no longer exists and no other session uses it, so Claude Code will not "
+                "read these notes again. They are kept unless you choose to delete them too (they are "
+                "then included in the backup). Clean up projects can move them to another project later.\n",
                 style="yellow",
             )
         if session.desktop:
@@ -928,12 +1139,17 @@ class SessionsApp(App[Session | None]):
             message.append("The scratch directory is not included in the backup.\n", style="yellow")
         if session.is_active:
             message.append("\nWarning: the session was modified a moment ago – it may be open.\n", style="bold red")
-        self.push_screen(Confirm(message), confirmed)
+        if memory:
+            self.push_screen(ConfirmDeleteWithNotes(message), lambda answer: confirmed(bool(answer), answer == "delete"))
+        else:
+            self.push_screen(Confirm(message), confirmed)
 
     @work(thread=True, group="purge")
-    def purge_worker(self, session: Session, cwd_shared: bool, index: int, pinned: bool) -> None:
+    def purge_worker(
+        self, session: Session, cwd_shared: bool, index: int, pinned: bool, delete_notes: bool
+    ) -> None:
         try:
-            backup, removed, errors = delete_session(session, cwd_shared, pinned)
+            backup, removed, errors = delete_session(session, cwd_shared, pinned, delete_notes)
         except (OSError, ValueError) as e:
             self.call_from_thread(
                 self.notify,

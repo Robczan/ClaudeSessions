@@ -1,21 +1,25 @@
 """Finds and removes project folders under ``PROJECTS_DIR`` that no longer serve anything.
 
 A project folder is unneeded when it holds no session transcript and nothing else worth
-keeping: only files the OS drops into folders, leftover data of deleted sessions
-(``<session id>/`` folders) and, when the project's directory no longer exists, the
-project memory, which Claude Code would never read again. Anything unknown keeps the
-folder, so files added by future Claude Code versions are never deleted by guesswork.
+keeping: only files the OS drops into folders, an empty memory and leftover data of
+deleted sessions (``<session id>/`` folders). Anything unknown keeps the folder, so files
+added by future Claude Code versions are never deleted by guesswork.
+
+Project notes are never unneeded by themselves. When their project's directory no longer
+exists Claude Code will not read them again, but the user may still want them, so such
+folders are reported separately and stay unless the user decides otherwise.
 """
 
 import re
 import shutil
 import string
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
 from claudesessions.fsutil import OS_JUNK_FILES, force_remove
+from claudesessions.memory import MEMORY_DIR_NAME, describe_notes, merge_memory
 from claudesessions.paths import BACKUP_DIR, IS_WINDOWS, MAX_PROJECT_DIR_LEN, PROJECTS_DIR, project_dir_name
 from claudesessions.purge import check_backup_location
 from claudesessions.sessions import ACTIVE_WINDOW_S
@@ -25,10 +29,24 @@ SESSION_DIR_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0
 
 @dataclass
 class CleanupCandidate:
-    """A project folder that can be removed, with the reason shown to the user."""
+    """A project folder without sessions, with the reason it is listed, shown to the user."""
 
     folder: Path
     reason: str
+    # Size of the project memory, e.g. "4 notes". None: nothing in the folder is worth keeping.
+    notes: str | None = None
+
+
+@dataclass
+class CleanupResult:
+    """What ``clean_up`` did; a failure of one folder does not stop the rest."""
+
+    backup: Path | None = None  # None when there was nothing to do
+    removed: list[str] = field(default_factory=list)
+    moved: list[str] = field(default_factory=list)  # folders whose notes went to another project
+    skipped: list[str] = field(default_factory=list)  # folders that changed since the scan
+    warnings: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
 
 
 def find_project_dir(name: str) -> Path | None:
@@ -59,32 +77,40 @@ def find_project_dir(name: str) -> Path | None:
 
 
 def _check_folder(folder: Path) -> CleanupCandidate | None:
-    """Returns why ``folder`` can be removed, or None when it must stay."""
+    """Returns why ``folder`` is listed, or None when it must stay.
+
+    Raises:
+        OSError: If the folder cannot be read.
+    """
     # A session starting right now may not have written its transcript yet.
     if time.time() - folder.stat().st_mtime < ACTIVE_WINDOW_S:
         return None
-    has_memory = has_leftovers = False
+    notes = None
+    has_leftovers = False
     for entry in folder.iterdir():
         if entry.is_file() and entry.name in OS_JUNK_FILES:
             continue
-        if entry.is_dir() and entry.name == "memory":
-            has_memory = True
+        if entry.is_dir() and entry.name == MEMORY_DIR_NAME:
+            notes = describe_notes(entry)
         elif entry.is_dir() and SESSION_DIR_RE.fullmatch(entry.name):
             has_leftovers = True
         else:
             return None  # a transcript, or something this tool does not know
-    if has_memory:
+    if notes:
         # Too long a name was shortened by Claude Code, so its directory cannot be checked.
         if len(folder.name) > MAX_PROJECT_DIR_LEN or find_project_dir(folder.name):
             return None
-        return CleanupCandidate(folder, "directory gone, only the project memory is left")
+        return CleanupCandidate(folder, "directory gone", notes)
     if has_leftovers:
         return CleanupCandidate(folder, "no sessions, only leftovers of deleted ones")
     return CleanupCandidate(folder, "empty")
 
 
 def find_cleanup_candidates() -> list[CleanupCandidate]:
-    """Lists the unneeded project folders; folders that cannot be read are skipped."""
+    """Lists project folders without sessions; folders that cannot be read are skipped.
+
+    Those with ``notes`` set must not be removed without asking the user about them.
+    """
     if not PROJECTS_DIR.is_dir():
         return []
     candidates = []
@@ -100,43 +126,68 @@ def find_cleanup_candidates() -> list[CleanupCandidate]:
     return candidates
 
 
-def clean_up(candidates: list[CleanupCandidate]) -> tuple[Path | None, list[str], list[str]]:
-    """Backs up and removes the given project folders.
+def clean_up(remove: list[CleanupCandidate], move: list[tuple[CleanupCandidate, Path]]) -> CleanupResult:
+    """Backs up and removes project folders, first moving the notes of some elsewhere.
 
-    Each folder is checked again first, so one that gained a session in the meantime
-    stays. The backup mirrors ``PROJECTS_DIR``: restoring is a plain copy back.
+    Each folder is checked again first: one that gained a session, or notes the user was
+    not asked about, stays. The backup mirrors ``PROJECTS_DIR``: restoring is a plain copy
+    back. It also holds the memories that notes are merged into, as they were before.
 
-    Returns:
-        The backup folder (None when nothing was left to remove), the removed folders
-        and descriptions of failures; a failure does not stop the rest.
+    Args:
+        remove: Folders to remove with everything in them, notes included.
+        move: Folders to remove after merging their notes into the memory of the given
+            project folder (see ``merge_memory``).
 
     Raises:
-        ValueError: If ``BACKUP_DIR`` lies inside a folder deletions clean up.
-        OSError: If the backup cannot be made; nothing is removed then.
+        ValueError: If ``BACKUP_DIR`` lies inside a folder deletions clean up, or notes
+            would be moved into a folder that is itself being removed.
+        OSError: If the backup cannot be made; nothing is changed then.
     """
     check_backup_location()
-    still = []
-    for candidate in candidates:
+    leaving = {candidate.folder for candidate in [*remove, *(c for c, _ in move)]}
+    if any(target in leaving for _, target in move):
+        raise ValueError("notes cannot be moved to a project folder that is being removed")
+    result = CleanupResult()
+
+    def unchanged(candidate: CleanupCandidate) -> bool:
         try:
-            if candidate.folder.is_dir() and _check_folder(candidate.folder):
-                still.append(candidate.folder)
+            current = _check_folder(candidate.folder)
         except OSError:
-            continue
-    if not still:
-        return None, [], []
+            current = None
+        if current and (candidate.notes or not current.notes):
+            return True
+        result.skipped.append(candidate.folder.name)
+        return False
+
+    removing = [candidate.folder for candidate in remove if unchanged(candidate)]
+    moving = [(candidate.folder, target) for candidate, target in move if unchanged(candidate)]
+    if not removing and not moving:
+        return result
+
     backup = BACKUP_DIR / f"{datetime.now():%Y%m%d-%H%M%S}_cleanup"
     try:
-        for folder in still:
+        for folder in [*removing, *(folder for folder, _ in moving)]:
             shutil.copytree(folder, backup / "projects" / folder.name)
+        for memory in {target / MEMORY_DIR_NAME for _, target in moving}:
+            if memory.is_dir():
+                shutil.copytree(memory, backup / "projects" / memory.parent.name / memory.name)
     except OSError:
         shutil.rmtree(backup, ignore_errors=True)
         raise
-    removed: list[str] = []
-    errors: list[str] = []
-    for folder in still:
+    result.backup = backup
+
+    for folder, target in moving:
+        try:
+            result.warnings += merge_memory(folder / MEMORY_DIR_NAME, target / MEMORY_DIR_NAME, move=True)
+            result.moved.append(folder.name)
+        except OSError as e:
+            result.errors.append(f"{folder}: {e}")
+            continue
+        removing.append(folder)
+    for folder in removing:
         try:
             force_remove(folder)
-            removed.append(str(folder))
+            result.removed.append(folder.name)
         except OSError as e:
-            errors.append(f"{folder}: {e}")
-    return backup, removed, errors
+            result.errors.append(f"{folder}: {e}")
+    return result

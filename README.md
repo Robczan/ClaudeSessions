@@ -26,7 +26,7 @@ Runs on macOS and Windows.
 - **Delete**: removes the session and every local trace of it. Before anything is deleted,
   a backup is made.
 - **Clean up**: removes project folders under `~/.claude/projects` that no longer serve
-  anything; see [Cleaning up project folders](#cleaning-up-project-folders).
+  anything, and lets you move or delete notes left without a project; see [Cleaning up project folders](#cleaning-up-project-folders).
 - **New session**: starts `claude` in `~/ClaudeSessions`, creating the directory if it
   does not exist.
 
@@ -110,37 +110,45 @@ Both modes also:
   are added and missing `MEMORY.md` lines appended. A file that exists in both with
   different content keeps the target's version, and the incoming one is saved next to it
   as `<name>-merged.md`.
+- **update the memory folder in the session's saved instructions**. Claude Code stores the
+  session's system prompt in the transcript and reuses it on resume; without this a moved
+  session would keep writing its notes to the old project. For a session moved with a
+  version before 0.6.0, run `C` again with its current directory.
 - **remove the old project folder** when nothing is left in it.
 - **re-point the session's prompt history** (`history.jsonl`, the Up-arrow history) at
   the new directory.
 
-The complete mode's backup includes both project memories.
+The complete mode's backup includes both project memories. Inside a git repository Claude
+Code uses one memory for the whole repository, worktrees included, so notes are carried to
+the repository's project folder.
 
 ### Cleaning up project folders
 
-`u` lists the folders under `~/.claude/projects` that no longer hold a session and
-nothing else worth keeping. After you confirm, it backs them up and removes them. A
-folder is listed when it holds none of the following:
+`u` looks for folders under `~/.claude/projects` that hold no session. What happens to
+them depends on whether they hold notes, that is, files in the project memory (`memory/`)
+other than those the OS adds (`.DS_Store`, `Thumbs.db`, `desktop.ini`):
 
-- a session transcript,
-- a project memory (`memory/`) whose directory still exists. If the directory is gone,
-  Claude Code never reads that memory again, so it does not count,
-- anything else the tool does not recognize, so files that newer Claude Code versions
-  may add are never deleted.
+- **Without notes**: removed after you confirm. They are empty, or hold only an empty
+  memory or leftover folders of deleted sessions.
+- **With notes, project directory gone**: Claude Code never reads these notes again, but
+  you may want them. They are listed separately, each by name and with the number of
+  notes, and are **kept unless you decide otherwise**: `m` moves the notes to another
+  project (merged as described above), `d` deletes them, `k` keeps them.
+- **With notes, project directory still there**: left alone and not listed.
 
-Files the OS adds to folders (`.DS_Store`, `Thumbs.db`, `desktop.ini`) and leftover
-folders of deleted sessions are ignored when checking this. Folders changed in the last
-two minutes are skipped, because a session may be starting there. The backup goes to
-`<backup dir>/<timestamp>_cleanup/projects/`.
+Folders with anything the tool does not recognize are left alone too, so files that newer
+Claude Code versions may add are never deleted. Folders changed in the last two minutes
+are skipped, because a session may be starting there. Everything removed or merged is
+backed up first, in `<backup dir>/<timestamp>_cleanup/projects/`.
 
 ### What deletion removes
 
 - the transcript in every project folder, with its subagent files and other files of the
   same session,
-- the project folder itself once it is empty. Claude Code's per-project `memory/` folder
-  is kept, and so is the project folder that holds it, unless the session's working
-  directory no longer exists and no other session is stored there: then the memory is
-  unreachable, so it is deleted too (after being included in the backup),
+- the project folder itself once it holds nothing but an empty memory. Project notes are
+  kept, and so is the folder that holds them. If the session's working directory no longer
+  exists and no other session is stored there, you can choose to delete the notes too
+  (`d` in the dialog); they are then included in the backup,
 - `file-history`, `todos`, `debug`, `session-env` and similar entries named after the
   session,
 - the session's lines in `history.jsonl`,
@@ -213,6 +221,7 @@ synchronized with the Claude desktop app.
 git clone https://github.com/Robczan/ClaudeSessions.git
 cd ClaudeSessions
 uv run claudesessions                 # run from the working tree
+uv run pytest                         # tests, on throwaway folders only
 uv tool install --editable .          # make the installed command use the working tree
 ```
 
@@ -224,6 +233,7 @@ The code is split into a core that does not depend on any UI, and a Textual fron
 | `settings.py` | This tool's settings file |
 | `sessions.py` | Session model, transcript scanning and reading |
 | `catalog.py` | Known sessions with pins and archive, display order, pre-action checks |
+| `memory.py` | Project notes: what counts as notes, merging them |
 | `operations.py` | Renaming and moving sessions |
 | `purge.py` | Backups and permanent deletion |
 | `cleanup.py` | Finding and removing unneeded project folders |

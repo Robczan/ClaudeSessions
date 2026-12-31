@@ -42,8 +42,8 @@ OS_JUNK_FILES = {".DS_Store", "Thumbs.db", "desktop.ini"}
 def remove_if_empty(folder: Path) -> bool:
     """Removes a folder that holds nothing but ``OS_JUNK_FILES``.
 
-    Anything else, e.g. Claude Code's per-project ``memory/`` or another session, keeps
-    the folder in place.
+    Anything else keeps the folder in place. For project folders, which may also hold an
+    empty memory, use ``memory.remove_if_unneeded``.
 
     Returns:
         Whether the folder was removed.
